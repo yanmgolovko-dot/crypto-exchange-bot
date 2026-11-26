@@ -367,22 +367,19 @@ class ConfirmationStep(OrderCreationStep):
         self.data.network_fee_rub = calc_result.get('network_fee_rub', 0)
         self.data.network_fee_crypto = calc_result.get('network_fee_crypto', 0)
 
-        # СКРЫТАЯ КОМИССИЯ: клиент видит только сумму к получению и сумму к оплате
         text = (
-            f"📋 <b>Подтверждение заявки</b>\n\n"
-            f"Криптовалюта: {self.data.crypto_type}\n"
-            f"💵 <b>Сумма к получению:</b> {self.data.net_amount:,.0f} ₽\n"
-            f"💳 <b>Сумма к оплате:</b> {self.data.gross_amount:,.0f} ₽\n"
-            f"Вы получите: {self.data.amount_crypto:.8f} {self.data.crypto_type}\n"
-            f"Курс: {self.data.rate:,.0f} ₽\n\n"
+            "<b>Проверьте заявку</b>\n\n"
+            f"Отдаёте  <b>{self.data.gross_amount:,.0f} ₽</b>\n"
+            f"Получаете  <b>{self.data.amount_crypto:.8f} {self.data.crypto_type}</b>\n\n"
+            f"Курс  {self.data.rate:,.0f} ₽ за 1 {self.data.crypto_type}\n"
+            f"Кошелёк  <code>{html.escape(self.data.wallet_address)}</code>\n"
         )
         if self.data.discount_percent:
-            text += f"🎁 Скидка по промокоду: {self.data.discount_percent}%\n\n"
+            text += f"Скидка по промокоду  {self.data.discount_percent}%\n"
         if self.data.coupon_code:
-            text += f"🎫 Купон {self.data.coupon_code} применён\n\n"
-        text += "Подтвердите создание заявки:"
+            text += f"Купон  {html.escape(self.data.coupon_code)}\n"
 
-        await message.answer(text, reply_markup=confirm_order_keyboard(0))
+        await message.answer(text, reply_markup=confirm_order_keyboard(0), parse_mode="HTML")
 
     async def process_callback(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
         if callback.data.startswith("confirm_order_"):

@@ -30,9 +30,9 @@ P2P_DISABLED_TEXT = (
 
 def get_mode_selection_keyboard():
     builder = InlineKeyboardBuilder()
-    builder.button(text="🛒 Шоп", callback_data="mode_shop")
-    builder.button(text="🔄 Обмен", callback_data="mode_exchange")
-    builder.adjust(2)
+    builder.button(text="Купить BTC или LTC", callback_data="mode_shop")
+    builder.button(text="Купить или продать · P2P", callback_data="mode_exchange")
+    builder.adjust(1)
     return builder.as_markup()
 
 
@@ -105,11 +105,10 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
         logger.error(f"[{user_id}] Ошибка при регистрации пользователя: {e}", exc_info=True)
 
     welcome_text = (
-        f"👋 Привет, {escape_html(first_name)}!\n\n"
-        f"Добро пожаловать в наш сервис!\n\n"
-        f"Пожалуйста, выберите, что вы хотите сделать:\n"
-        f"🛒 <b>Шоп</b> — быстрая покупка криптовалюты на холодный кошелёк (BTC, LTC)\n"
-        f"🔄 <b>Обмен</b> — P2P обмен с выводом на биржу (USDT, TRX, BTC, LTC)"
+        f"<b>Обмен криптовалют</b>\n\n"
+        f"Привет, {escape_html(first_name)}!\n\n"
+        "<b>Покупка на кошелёк</b> · BTC, LTC\n"
+        "<b>P2P-обмен</b> · покупка и продажа USDT, TRX, BTC и LTC"
     )
 
     await message.answer(welcome_text, reply_markup=get_mode_selection_keyboard(), parse_mode="HTML")
@@ -124,7 +123,7 @@ async def select_shop_mode(callback: CallbackQuery):
         pass
 
     await callback.message.answer(
-        "Вы в режиме 🛒 <b>Шоп</b>.\n\nВыберите действие в меню ниже 👇",
+        "<b>Покупка на кошелёк</b>\nBTC и LTC",
         reply_markup=main_menu_keyboard(),
         parse_mode="HTML"
     )
@@ -151,9 +150,7 @@ async def select_exchange_mode(callback: CallbackQuery):
         return
 
     await callback.message.answer(
-        "Вы в режиме 🔄 <b>Обмен</b>.\n\n"
-        "Здесь вы можете купить или продать популярные монеты через официальную биржу.\n"
-        "Выберите действие в меню ниже 👇",
+        "<b>P2P-обмен</b>\nПокупка и продажа USDT, TRX, BTC и LTC",
         reply_markup=exchange_menu_keyboard(),
         parse_mode="HTML"
     )

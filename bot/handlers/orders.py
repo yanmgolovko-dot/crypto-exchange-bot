@@ -1,73 +1,100 @@
-# bot/handlers/orders.py
-"""
-Обработчики для просмотра пользователем своих заявок.
-Позволяет пользователю увидеть список последних заявок с их статусами.
-"""
+"""История заявок и карточка обмена."""
 
 import logging
-from aiogram import Router, F
-from aiogram.types import Message
+
+from aiogram import F, Router
+from aiogram.types import CallbackQuery, Message
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
-from bot.utils.helpers import escape_html
+from bot.services.db.order_repository import Order
+from bot.utils.helpers import escape_html, safe_edit_message
+from bot.utils.tx_validator import validate_tx_hash
 
 logger = logging.getLogger(__name__)
 router = Router()
 
+_ORDER_STATUSES = {
+    "pending": "Ожидает оплаты",
+    "paid": "Оплата на проверке",
+    "processing": "В обработке",
+    "completed": "Завершена",
+    "cancelled": "Отменена",
+    "expired": "Срок истёк",
+}
+
+
+def _order_amounts(order: Order) -> tuple[str, str]:
+    rubles = f"{order.amount_rub:,.0f} ₽".replace(",", " ")
+    coins = f"{order.amount_crypto:.8f}".rstrip("0").rstrip(".")
+    crypto = f"{coins} {escape_html(order.crypto_type)}"
+    return (crypto, rubles) if order.order_type == "p2p_sell" else (rubles, crypto)
+
+
+async def _order_history(user_id: int):
+    orders = await db.get_user_orders(user_id, limit=10)
+    if not orders:
+        return "<b>Мои заявки</b>\n\nЗдесь появятся ваши обмены после создания первой заявки.", None
+
+    keyboard = InlineKeyboardBuilder()
+    lines = ["<b>Мои заявки</b>", "Откройте заявку, чтобы посмотреть подробности.", ""]
+    for order in orders:
+        number = order.public_order_number or order.id
+        debit, credit = _order_amounts(order)
+        status = _ORDER_STATUSES.get(order.status, "Статус уточняется")
+        lines.append(f"<b>#{number}</b> · {debit} → {credit}\n{status}")
+        keyboard.button(text=f"#{number} · {status}", callback_data=f"user_order_details_{order.id}")
+    keyboard.adjust(2)
+    return "\n".join(lines), keyboard.as_markup()
+
 
 @router.message(F.text == "📋 Мои заявки")
 async def my_orders(message: Message):
-    """
-    Обработчик кнопки «📋 Мои заявки».
-    Запрашивает из БД последние 10 заявок пользователя и отображает их.
-    """
-    user_id = message.from_user.id
-    logger.info(f"[{user_id}] Запрос списка своих заявок")
-
     try:
-        # Получаем последние 10 заявок пользователя
-        orders = await db.get_user_orders(user_id, limit=10)
-        logger.debug(f"[{user_id}] Получено {len(orders)} заявок из БД")
-    except Exception as e:
-        logger.error(f"[{user_id}] Ошибка при получении заявок из БД: {e}", exc_info=True)
-        await message.answer("❌ Произошла ошибка при загрузке заявок. Попробуйте позже.")
+        text, keyboard = await _order_history(message.from_user.id)
+    except Exception:
+        logger.exception("Не удалось загрузить заявки пользователя %s", message.from_user.id)
+        await message.answer("Не удалось загрузить заявки. Попробуйте ещё раз.")
+        return
+    await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(F.data.regexp(r"^user_order_(details|status)_[0-9]+$"))
+async def order_details(callback: CallbackQuery):
+    order_id = int(callback.data.rsplit("_", 1)[1])
+    order = await db.get_order(order_id)
+    if order is None or order.user_id != callback.from_user.id:
+        await callback.answer("Заявка не найдена.", show_alert=True)
         return
 
-    if not orders:
-        logger.info(f"[{user_id}] У пользователя нет заявок")
-        await message.answer(
-            "📋 У вас пока нет заявок.\n\n"
-            "Нажмите «💰 Купить криптовалюту» чтобы создать первую заявку."
-        )
-        return
+    number = order.public_order_number or order.id
+    debit, credit = _order_amounts(order)
+    status = _ORDER_STATUSES.get(order.status, "Статус уточняется")
+    lines = [
+        f"<b>Заявка #{number}</b> · {status}",
+        "",
+        f"Отдаёте  <b>{debit}</b>",
+        f"Получаете  <b>{credit}</b>",
+    ]
+    if order.created_at:
+        lines.append(f"Создана  {escape_html(order.created_at[:16].replace('T', ' '))} UTC")
+    if validate_tx_hash(order.crypto_type, order.tx_hash)[0]:
+        lines.extend(["", f"Хеш транзакции\n<code>{escape_html(order.tx_hash)}</code>"])
 
-    # Формируем текст со списком заявок
-    text = "📋 <b>Ваши последние заявки:</b>\n\n"
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Обновить статус", callback_data=f"user_order_details_{order.id}")
+    keyboard.button(text="К списку заявок", callback_data="user_order_history")
+    text = "\n".join(lines)
+    markup = keyboard.as_markup()
+    if callback.data.startswith("user_order_status_"):
+        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
+    else:
+        await safe_edit_message(callback.message, text, reply_markup=markup, parse_mode="HTML")
+    await callback.answer()
 
-    for order in orders:
-        # Определяем эмодзи и текст статуса
-        status_emoji = {
-            "pending": "⏳",
-            "paid": "💳",
-            "completed": "✅",
-            "cancelled": "❌"
-        }.get(order.status, "❓")
 
-        status_text = {
-            "pending": "Ожидает оплаты",
-            "paid": "На проверке",
-            "completed": "Выполнена",
-            "cancelled": "Отменена"
-        }.get(order.status, "Неизвестно")
-
-        # Добавляем информацию о заявке
-        text += (
-            f"{status_emoji} <b>Заявка #{order.id}</b>\n"
-            f"   Крипта: {order.crypto_type}\n"
-            f"   К оплате: {order.amount_rub:,.0f} ₽ → получите {order.amount_crypto:.8f} {order.crypto_type}\n"
-            f"   Статус: {status_text}\n"
-            f"   Дата: {order.created_at[:16] if order.created_at else 'N/A'}\n\n"
-        )
-
-    logger.info(f"[{user_id}] Отправлен список из {len(orders)} заявок")
-    await message.answer(text, parse_mode="HTML")
+@router.callback_query(F.data == "user_order_history")
+async def back_to_order_history(callback: CallbackQuery):
+    text, keyboard = await _order_history(callback.from_user.id)
+    await safe_edit_message(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
+    await callback.answer()

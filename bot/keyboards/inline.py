@@ -82,7 +82,7 @@ def coupons_selection_keyboard(coupons: list, skip_cb: str = "skip_promo") -> In
 
 def confirm_order_keyboard(order_id: int) -> InlineKeyboardMarkup:
     keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="✅ Подтвердить", callback_data=f"confirm_order_{order_id}")
+    keyboard.button(text="Создать заявку", callback_data=f"confirm_order_{order_id}")
     keyboard.button(text="❌ Отменить", callback_data=f"cancel_order_{order_id}")
     keyboard.adjust(2)
     return keyboard.as_markup()
@@ -135,6 +135,8 @@ def receipt_keyboard(order_id: int) -> InlineKeyboardMarkup:
 def order_info_keyboard(order_id: int) -> InlineKeyboardMarkup:
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="❌ Отменить заявку", callback_data=f"cancel_order_{order_id}")
+    keyboard.button(text="Статус заявки", callback_data=f"user_order_status_{order_id}")
+    keyboard.adjust(1)
     return keyboard.as_markup()
 
 
