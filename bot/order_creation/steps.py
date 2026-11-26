@@ -148,7 +148,7 @@ class EnterAmountRubStep(OrderCreationStep):
         text = (
             f"💰 Покупка {self.data.crypto_type}\n\n"
             f"Текущий курс: {rate:,.0f} ₽\n\n"
-            f"Выберите сумму, которую хотите получить (в рублях):"
+            f"Выберите сумму покупки без комиссии. Итог к переводу покажем на следующем шаге."
         )
         await message.edit_text(text, reply_markup=amount_select_keyboard(self.data.crypto_type, amounts))
 
@@ -255,7 +255,7 @@ class PromoOrCouponStep(OrderCreationStep):
             raise StepError("Не удалось получить расчёт. Попробуйте ещё раз.")
         preview = (
             "<b>Предварительный расчёт</b>\n\n"
-            f"Отдаёте  <b>{quote['gross_amount']:,.0f} ₽</b>\n"
+            f"К переводу  <b>{quote['gross_amount']:,.0f} ₽</b>\n"
             f"Получаете  <b>{quote['amount_crypto']:.8f} {self.data.crypto_type}</b>\n\n"
         )
         coupons = await db.get_user_coupons(self.data.user_id)
@@ -264,7 +264,7 @@ class PromoOrCouponStep(OrderCreationStep):
             ok, _, _ = await db.validate_coupon(c.code, self.data.user_id, order_amount)
             if ok: valid_coupons.append(c)
         if valid_coupons:
-            text = f"🎁 <b>У вас есть купоны!</b>\n\nВыберите купон для скидки или пропустите этот шаг.\n\nСумма заявки: {order_amount:,.0f} ₽"
+            text = f"🎁 <b>У вас есть купоны!</b>\n\nВыберите купон для скидки или пропустите этот шаг.\n\nСумма покупки без комиссии: {order_amount:,.0f} ₽"
             keyboard = coupons_selection_keyboard(valid_coupons, skip_cb="skip_promo_or_coupon")
             await message.answer(preview + text, reply_markup=keyboard, parse_mode="HTML")
         else:

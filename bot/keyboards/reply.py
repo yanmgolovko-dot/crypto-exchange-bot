@@ -31,6 +31,14 @@ def exchange_menu_keyboard() -> ReplyKeyboardMarkup:
 
 
 
+MENU_BUTTON_TEXTS = frozenset(
+    button.text
+    for menu in (main_menu_keyboard(), exchange_menu_keyboard())
+    for row in menu.keyboard
+    for button in row
+)
+
+
 def cancel_keyboard() -> ReplyKeyboardMarkup:
     """
     Клавиатура с одной кнопкой "❌ Отменить".

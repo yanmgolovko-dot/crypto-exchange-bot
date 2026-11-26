@@ -30,6 +30,7 @@ from bot.keyboards import (
     manual_pending_keyboard, auto_pending_keyboard, receipt_received_keyboard,
     coupons_selection_keyboard
 )
+from bot.keyboards.reply import MENU_BUTTON_TEXTS
 from bot.order_creation.manager import OrderCreationManager
 from bot.order_creation.exceptions import OrderCreationError
 from bot.order_creation.states import ExchangeStates
@@ -58,12 +59,27 @@ class PromoStates(StatesGroup):
 
 class HasActiveManagerFilter(BaseFilter):
     async def __call__(self, message: Message) -> bool:
-        return message.from_user.id in user_managers
+        text = message.text
+        return bool(
+            text and not text.startswith("/") and text not in MENU_BUTTON_TEXTS
+            and message.from_user.id in user_managers
+        )
 
 
 class HasActiveManagerCallbackFilter(BaseFilter):
     async def __call__(self, callback: CallbackQuery) -> bool:
-        return callback.from_user.id in user_managers
+        data = callback.data or ""
+        return callback.from_user.id in user_managers and (
+            data in {
+                "back_to_main", "back_to_crypto", "back_to_currency",
+                "back_to_amount", "back_to_promo", "skip_promo_or_coupon",
+                "promo_manual", "confirm_order_0", "cancel_order_0",
+            }
+            or data.startswith((
+                "buy_", "currency_rub_", "currency_crypto_",
+                "amount_", "custom_amount_", "apply_coupon_",
+            ))
+        )
 
 
 @router.message(Command("cancel"))
