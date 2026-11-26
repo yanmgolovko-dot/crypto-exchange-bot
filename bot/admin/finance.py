@@ -31,11 +31,57 @@ async def admin_finance_menu(callback: CallbackQuery):
     keyboard.button(text="➕ Добавить расход", callback_data="admin_finance_add_expense")
     keyboard.button(text="📋 История операций", callback_data="admin_finance_history")
     keyboard.button(text="🔄 Обновить курсы", callback_data="admin_finance_refresh_rates")
+    keyboard.button(text="Сбросить отчётность", callback_data="admin_finance_reset")
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")
-    keyboard.adjust(2, 2, 1, 1)
+    keyboard.adjust(2, 2, 1, 1, 1)
 
     text = "💰 <b>Финансовое меню</b>\n\nВыберите действие:"
     await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data == "admin_finance_reset")
+async def admin_finance_reset(callback: CallbackQuery, state: FSMContext):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("⛔ Нет доступа", show_alert=True)
+        return
+
+    await state.update_data(finance_reset_message_id=callback.message.message_id)
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Подтвердить сброс", callback_data="admin_finance_reset_confirm")
+    keyboard.button(text="Отмена", callback_data="admin_finance_reset_cancel")
+    await safe_edit_message(
+        callback.message,
+        "Начать новый отчётный период? Финансы и дашборд обнулятся. "
+        "Существующие заявки и операции сохранятся в базе.",
+        reply_markup=keyboard.as_markup(),
+    )
+    await callback.answer()
+
+
+@router.callback_query(F.data.in_({"admin_finance_reset_confirm", "admin_finance_reset_cancel"}))
+async def admin_finance_reset_finish(callback: CallbackQuery, state: FSMContext):
+    admin_id = callback.from_user.id
+    if not await is_admin(admin_id):
+        await callback.answer("⛔ Нет доступа", show_alert=True)
+        return
+
+    data = await state.get_data()
+    if data.get("finance_reset_message_id") != callback.message.message_id:
+        await callback.answer("Откройте подтверждение сброса заново.", show_alert=True)
+        return
+
+    await state.update_data(finance_reset_message_id=None)
+    if callback.data == "admin_finance_reset_cancel":
+        await admin_finance_menu(callback)
+        return
+
+    await db.finance.reset_reporting_period()
+    logger.info("Администратор %s начал новый отчётный период", admin_id)
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="К финансам", callback_data="admin_finance_menu")
+    keyboard.button(text="К дашборду", callback_data="admin_dashboard")
+    await safe_edit_message(callback.message, "✅ Начат новый отчётный период.", reply_markup=keyboard.as_markup())
     await callback.answer()
 
 

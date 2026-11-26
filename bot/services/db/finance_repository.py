@@ -61,6 +61,30 @@ class FinanceRepository(BaseRepository):
             return record_id
 
     @db_retry()
+    async def reset_reporting_period(self) -> None:
+        async with self.lock:
+            await self.conn.execute(
+                """
+                INSERT INTO system_settings (key, value)
+                SELECT 'reporting_' || name || '_cutoff', seq
+                FROM sqlite_sequence WHERE name IN ('exchange_orders', 'financial_records')
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                """
+            )
+            await self.conn.commit()
+
+    async def _reporting_cutoffs(self) -> tuple[int, int]:
+        cursor = await self.conn.execute(
+            """SELECT key, value FROM system_settings
+               WHERE key IN ('reporting_exchange_orders_cutoff', 'reporting_financial_records_cutoff')"""
+        )
+        cutoffs = dict((row[0], int(row[1])) for row in await cursor.fetchall())
+        return (
+            cutoffs.get('reporting_exchange_orders_cutoff', 0),
+            cutoffs.get('reporting_financial_records_cutoff', 0),
+        )
+
+    @db_retry()
     async def get_financial_stats(self, days: int = 30) -> Dict[str, Any]:
         """
         Возвращает сводную финансовую статистику за указанный период.
@@ -69,14 +93,16 @@ class FinanceRepository(BaseRepository):
         """
         logger.info(f"Запрос финансовой статистики за {days} дней")
         async with self.lock:
-            date_from = (datetime.now() - timedelta(days=days)).isoformat()
+            order_cutoff, record_cutoff = await self._reporting_cutoffs()
+            date_from = (datetime.utcnow() - timedelta(days=days)).isoformat(sep=' ')
 
             # Выручка (комиссии)
             cursor = await self.conn.execute("""
                 SELECT SUM(amount) FROM financial_records 
                 WHERE record_type = 'income' AND category = 'exchange_fee'
+                AND id > ? AND (order_id IS NULL OR order_id > ?)
                 AND created_at >= ?
-            """, (date_from,))
+            """, (record_cutoff, order_cutoff, date_from))
             revenue = (await cursor.fetchone())[0] or 0
             logger.debug(f"Выручка за {days} дней: {revenue}")
 
@@ -84,8 +110,9 @@ class FinanceRepository(BaseRepository):
             cursor = await self.conn.execute("""
                 SELECT SUM(amount) FROM financial_records 
                 WHERE record_type = 'expense'
+                AND id > ? AND (order_id IS NULL OR order_id > ?)
                 AND created_at >= ?
-            """, (date_from,))
+            """, (record_cutoff, order_cutoff, date_from))
             expenses = (await cursor.fetchone())[0] or 0
             logger.debug(f"Расходы за {days} дней: {expenses}")
 
@@ -93,15 +120,16 @@ class FinanceRepository(BaseRepository):
             cursor = await self.conn.execute("""
                 SELECT SUM(amount) FROM financial_records 
                 WHERE record_type = 'profit'
+                AND id > ? AND (order_id IS NULL OR order_id > ?)
                 AND created_at >= ?
-            """, (date_from,))
+            """, (record_cutoff, order_cutoff, date_from))
             profit = (await cursor.fetchone())[0] or 0
 
             # Торговый оборот (сумма выполненных заявок)
             cursor = await self.conn.execute("""
                 SELECT SUM(amount_rub) FROM exchange_orders 
-                WHERE status = 'completed' AND completed_at >= ?
-            """, (date_from,))
+                WHERE status = 'completed' AND id > ? AND completed_at >= ?
+            """, (order_cutoff, date_from))
             trading_volume = (await cursor.fetchone())[0] or 0
             logger.debug(f"Торговый оборот за {days} дней: {trading_volume}")
 
@@ -121,12 +149,14 @@ class FinanceRepository(BaseRepository):
         """
         logger.debug(f"Запрос последних {limit} финансовых записей")
         async with self.lock:
+            order_cutoff, record_cutoff = await self._reporting_cutoffs()
             self.conn.row_factory = aiosqlite.Row
             cursor = await self.conn.execute("""
                 SELECT * FROM financial_records 
-                ORDER BY created_at DESC 
+                WHERE id > ? AND (order_id IS NULL OR order_id > ?)
+                ORDER BY created_at DESC, id DESC
                 LIMIT ?
-            """, (limit,))
+            """, (record_cutoff, order_cutoff, limit))
             rows = await cursor.fetchall()
             records = [FinancialRecord(**dict(row)) for row in rows]
             logger.debug(f"Получено {len(records)} записей")
@@ -141,6 +171,7 @@ class FinanceRepository(BaseRepository):
         """
         logger.info(f"Запрос ежедневной статистики за {days} дней")
         async with self.lock:
+            order_cutoff, _ = await self._reporting_cutoffs()
             cursor = await self.conn.execute("""
                 SELECT 
                     DATE(created_at) as date,
@@ -149,10 +180,10 @@ class FinanceRepository(BaseRepository):
                     SUM(amount_rub * fee_percent / 100) as fee_earned
                 FROM exchange_orders 
                 WHERE status = 'completed' 
-                AND created_at >= DATE('now', '-{} days')
+                AND id > ? AND created_at >= DATE('now', ?)
                 GROUP BY DATE(created_at)
                 ORDER BY date DESC
-            """.format(days))
+            """, (order_cutoff, f"-{days} days"))
             rows = await cursor.fetchall()
             stats = [
                 {
@@ -174,6 +205,7 @@ class FinanceRepository(BaseRepository):
         """
         logger.info("Запрос статистики для дашборда")
         async with self.lock:
+            order_cutoff, _ = await self._reporting_cutoffs()
             stats = {}
 
             # Пользователи
@@ -196,40 +228,40 @@ class FinanceRepository(BaseRepository):
             stats['banned_users'] = (await cursor.fetchone())[0]
 
             # Заявки
-            cursor = await self.conn.execute("SELECT COUNT(*) FROM exchange_orders")
+            cursor = await self.conn.execute("SELECT COUNT(*) FROM exchange_orders WHERE id > ?", (order_cutoff,))
             stats['total_orders'] = (await cursor.fetchone())[0]
 
             cursor = await self.conn.execute(
-                "SELECT COUNT(*) FROM exchange_orders WHERE status = 'pending'"
+                "SELECT COUNT(*) FROM exchange_orders WHERE status = 'pending' AND id > ?", (order_cutoff,)
             )
             stats['pending_orders'] = (await cursor.fetchone())[0]
 
             cursor = await self.conn.execute(
-                "SELECT COUNT(*) FROM exchange_orders WHERE status = 'paid'"
+                "SELECT COUNT(*) FROM exchange_orders WHERE status = 'paid' AND id > ?", (order_cutoff,)
             )
             stats['paid_orders'] = (await cursor.fetchone())[0]
 
             cursor = await self.conn.execute(
-                "SELECT COUNT(*) FROM exchange_orders WHERE status = 'completed'"
+                "SELECT COUNT(*) FROM exchange_orders WHERE status = 'completed' AND id > ?", (order_cutoff,)
             )
             stats['completed_orders'] = (await cursor.fetchone())[0]
 
             # Финансы
             cursor = await self.conn.execute("""
-                SELECT SUM(amount_rub) FROM exchange_orders WHERE status = 'completed'
-            """)
+                SELECT SUM(amount_rub) FROM exchange_orders WHERE status = 'completed' AND id > ?
+            """, (order_cutoff,))
             stats['total_volume'] = (await cursor.fetchone())[0] or 0
 
             cursor = await self.conn.execute("""
                 SELECT SUM(amount_rub) FROM exchange_orders 
-                WHERE status = 'completed' AND completed_at >= DATETIME('now', '-1 day')
-            """)
+                WHERE status = 'completed' AND id > ? AND completed_at >= DATETIME('now', '-1 day')
+            """, (order_cutoff,))
             stats['volume_24h'] = (await cursor.fetchone())[0] or 0
 
             cursor = await self.conn.execute("""
                 SELECT SUM(amount_rub * fee_percent / 100) FROM exchange_orders 
-                WHERE status = 'completed'
-            """)
+                WHERE status = 'completed' AND id > ?
+            """, (order_cutoff,))
             stats['total_fees'] = (await cursor.fetchone())[0] or 0
 
             # Акции и реквизиты

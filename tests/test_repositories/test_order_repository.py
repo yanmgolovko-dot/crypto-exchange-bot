@@ -272,3 +272,37 @@ async def test_receipt_and_completion_are_applied_once(db):
         (order_id,),
     )
     assert [tuple(row) for row in await cursor.fetchall()] == [("exchange_fee", 300), ("network_fee_expense", 40)]
+
+
+
+@pytest.mark.asyncio
+async def test_reporting_reset_excludes_existing_orders_and_records(db):
+    await db.users.add_or_update_user(12345, "tester", "Test", "User")
+    order_fields = dict(
+        user_id=12345, username="tester", crypto_type="BTC", amount_rub=10000,
+        amount_crypto=0.002, rate=5000000, fee_percent=2.5, crypto_address="test-address",
+    )
+    old_order = await db.orders.create_order(**order_fields)
+    await db.orders.update_order_status(old_order, "completed")
+    await db.finance.add_financial_record("income", "exchange_fee", 250, order_id=old_order)
+    assert (await db.finance.get_financial_stats())["revenue"] == 250
+    assert (await db.finance.get_dashboard_stats())["total_orders"] == 1
+
+    await db.finance.reset_reporting_period()
+    stats = await db.finance.get_financial_stats()
+    assert stats["revenue"] == stats["trading_volume"] == 0
+    assert (await db.finance.get_dashboard_stats())["total_orders"] == 0
+    assert await db.finance.get_daily_stats() == []
+    assert await db.finance.get_recent_financial_records() == []
+    assert await db.orders.get_order(old_order) is not None
+
+    new_order = await db.orders.create_order(**order_fields)
+    await db.orders.update_order_status(new_order, "completed")
+    await db.finance.add_financial_record("income", "exchange_fee", 250, order_id=new_order)
+    await db.finance.add_financial_record("expense", "old-order", 10, order_id=old_order)
+    await db.finance.add_financial_record("expense", "test-expense", 50)
+    stats = await db.finance.get_financial_stats()
+    assert (stats["revenue"], stats["expenses"], stats["trading_volume"]) == (250, 50, 10000)
+    assert (await db.finance.get_dashboard_stats())["completed_orders"] == 1
+    assert (await db.finance.get_daily_stats())[0]["orders_count"] == 1
+    assert len(await db.finance.get_recent_financial_records()) == 2

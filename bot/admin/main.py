@@ -165,6 +165,7 @@ async def admin_dashboard(callback: CallbackQuery):
             text += f"   {day['date']}: {day['orders_count']} заявок, {day['volume']:,.0f} ₽\n"
 
     keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Сбросить отчётность", callback_data="admin_finance_reset")
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")
 
     await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
