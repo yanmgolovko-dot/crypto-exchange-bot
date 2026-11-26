@@ -55,21 +55,17 @@ logger = logging.getLogger(__name__)
 
 PROCESS_START_TIME = time.time()
 
-print("🔧 Создание сессии бота...")
+logger.debug("Создание сессии бота")
 session = AiohttpSession(timeout=300)
 bot = Bot(token=config.BOT_TOKEN, session=session, default=DefaultBotProperties(parse_mode="HTML"))
 dp = Dispatcher(storage=MemoryStorage())
 
 @dp.update.outer_middleware()
 async def log_updates(handler, event: Update, data):
-    logger.info(f"📩 Получен апдейт ID: {event.update_id}")
-    if event.message:
-        logger.info(f"   Сообщение от {event.message.from_user.id}: {event.message.text}")
-    elif event.callback_query:
-        logger.info(f"   Callback от {event.callback_query.from_user.id}: {event.callback_query.data}")
+    logger.info("Получен апдейт ID: %s", event.update_id)
     return await handler(event, data)
 
-print("🔧 Инициализация сервисов...")
+logger.debug("Инициализация сервисов")
 order_service = OrderService(db, crypto_api)
 payment_service = PaymentService(db)
 user_service = UserService(db)

@@ -588,7 +588,13 @@ async def admin_approve_order(
             await callback.answer("❌ Ожидался статус 'На проверке'.", show_alert=True)
             return
             
-        await db.update_order_status(order_id, 'completed', admin_comment="Выплата рублей произведена", admin_id=admin_id)
+        completed = await db.orders.update_order_status(
+            order_id, 'completed', admin_comment="Выплата рублей произведена",
+            admin_id=admin_id, expected_status='paid',
+        )
+        if not completed:
+            await callback.answer("Статус заявки уже изменился.", show_alert=True)
+            return
         
         await coupon_service.check_and_give_activity_coupons(order.user_id)
         total_ex = await db.increment_total_exchanges(order.user_id)
@@ -815,37 +821,12 @@ async def admin_enter_tx_hash(message: Message, state: FSMContext, bot: Bot, adm
     await state.clear()
 
 @router.callback_query(F.data.startswith("admin_manual_complete_"))
-async def admin_manual_complete(callback: CallbackQuery, bot: Bot, admin_order_service: AdminOrderService):
-    admin_id = callback.from_user.id
-    if not await is_admin(admin_id):
+async def admin_manual_complete(callback: CallbackQuery):
+    if not await is_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа", show_alert=True)
         return
+    await callback.answer("Для завершения заявки укажите хеш транзакции.", show_alert=True)
 
-    order_id = int(callback.data.split("_")[3])
-    order = await db.get_order(order_id)
-
-    async with db.uow() as uow:
-        await uow.orders.update_order_status(order_id, "completed", f"Подтверждено админом {admin_id} вручную", admin_id)
-        await admin_order_service._write_financial_records(uow, order, admin_id)
-        await uow.commit()
-
-    await coupon_service.check_and_give_activity_coupons(order.user_id)
-    
-    total_ex = await db.increment_total_exchanges(order.user_id)
-    threshold = int(await db.get_setting('spin_threshold', '5'))
-    if total_ex % threshold == 0:
-        await db.add_spin(order.user_id)
-        try: await bot.send_message(order.user_id, f"🎉 Поздравляем! Вы совершили {total_ex} обменов.\nВам начислен <b>1 билет</b> на Колесо Фортуны! 🎰", parse_mode="HTML")
-        except: pass
-
-    try: await bot.send_message(order.user_id, f"✅ <b>Заявка #{order.public_order_number or order.id} выполнена!</b>\n\nКриптовалюта будет отправлена вручную администратором.", parse_mode="HTML")
-    except: pass
-
-    await callback.message.edit_text(
-        f"✅ Заявка #{order.public_order_number or order.id} отмечена как выполненная вручную.",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 К заявкам", callback_data="admin_orders_menu").as_markup()
-    )
-    await callback.answer()
 
 @router.callback_query(F.data.startswith("admin_reject_"))
 async def admin_reject_order(callback: CallbackQuery, bot: Bot, admin_order_service: AdminOrderService):
@@ -855,7 +836,9 @@ async def admin_reject_order(callback: CallbackQuery, bot: Bot, admin_order_serv
         return
 
     order_id = int(callback.data.split("_")[2])
-    await admin_order_service.reject_order(order_id, admin_id)
+    if not await admin_order_service.reject_order(order_id, admin_id):
+        await callback.answer("Отклонение недоступно в текущем статусе.", show_alert=True)
+        return
     order = await db.get_order(order_id)
 
     try:

@@ -192,6 +192,49 @@ class OrderRepository(BaseRepository):
             return updated
 
     @db_retry()
+    async def complete_with_finance(
+        self, order: Order, tx_hash: str, admin_id: int, comment: str
+    ) -> bool:
+        async with self.lock:
+            try:
+                cursor = await self.conn.execute(
+                    """
+                    UPDATE exchange_orders
+                    SET status = 'completed', tx_hash = ?, admin_comment = ?,
+                        completed_at = CURRENT_TIMESTAMP, admin_checked_by = ?,
+                        admin_checked_at = CURRENT_TIMESTAMP
+                    WHERE id = ? AND status = 'processing'
+                      AND (tx_hash IS NULL OR tx_hash = ?)
+                    """,
+                    (tx_hash, comment, admin_id, order.id, tx_hash),
+                )
+                if cursor.rowcount != 1:
+                    await self.conn.rollback()
+                    return False
+
+                records = (
+                    ('income', 'exchange_fee', order.commission_rub, 'Маржа обменника'),
+                    ('expense', 'network_fee_expense', order.network_fee_rub, 'Сетевая комиссия'),
+                )
+                await self.conn.executemany(
+                    """
+                    INSERT INTO financial_records
+                    (record_type, category, amount, currency, description, order_id, created_by)
+                    VALUES (?, ?, ?, 'RUB', ?, ?, ?)
+                    """,
+                    [
+                        (kind, category, amount, f'{description} по заявке #{order.id}', order.id, admin_id)
+                        for kind, category, amount, description in records
+                        if amount and amount > 0
+                    ],
+                )
+                await self.conn.commit()
+                return True
+            except BaseException:
+                await self.conn.rollback()
+                raise
+
+    @db_retry()
     async def update_order_tx_hash_checked(
         self, order_id: int, tx_hash: str, admin_id: int
     ) -> Tuple[bool, str]:
@@ -233,6 +276,21 @@ class OrderRepository(BaseRepository):
                 "update_order_tx_hash отклонён для #%s: %s", order_id, err
             )
         return ok
+
+    @db_retry()
+    async def accept_bank_receipt(self, order_id: int, receipt_path: str) -> bool:
+        async with self.lock:
+            cursor = await self.conn.execute(
+                """
+                UPDATE exchange_orders
+                SET bank_receipt = ?, status = 'paid', paid_at = CURRENT_TIMESTAMP,
+                    admin_comment = NULL
+                WHERE id = ? AND status = 'pending'
+                """,
+                (receipt_path, order_id),
+            )
+            await self.conn.commit()
+            return cursor.rowcount == 1
 
     @db_retry()
     async def add_bank_receipt(self, order_id: int, receipt_path: str) -> bool:

@@ -91,7 +91,7 @@ async def process_upload_receipt(callback: CallbackQuery, state: FSMContext, db:
     user_id = callback.from_user.id
     order_id = int(callback.data.split("_")[2])
     order = await db.get_order(order_id)
-    if order is None:
+    if order is None or order.user_id != user_id:
         await callback.answer("❌ Заявка не найдена.", show_alert=True)
         return
     if order.status != "pending":
@@ -120,7 +120,7 @@ async def process_receipt_document(message: Message, state: FSMContext, bot: Bot
         await state.clear()
         return
     order = await db.get_order(order_id)
-    if order is None:
+    if order is None or order.user_id != user_id:
         await message.answer("❌ Заявка не найдена.")
         await state.clear()
         return

@@ -1,52 +1,29 @@
-# test_change.py
-import asyncio
-import logging
-from unittest.mock import AsyncMock
-from bot.services.crypto_wallets import LitecoinServiceBlockCypher
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 from bitcoinlib.keys import Key
+from bitcoinlib.transactions import Transaction
 
-# Включаем вывод логов в консоль
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
+from bot.services.crypto_wallets import LitecoinServiceBlockCypher
 
-async def test():
-    print("=== ТЕСТ: Проверка создания сдачи ===")
-    svc = LitecoinServiceBlockCypher('dummy_token')
-    
-    svc.get_utxo = AsyncMock(return_value=[
-        {'txid': 'a'*64, 'vout': 0, 'satoshis': 50000000, 'confirmations': 3}
+
+@pytest.mark.asyncio
+async def test_litecoin_change(monkeypatch):
+    service = LitecoinServiceBlockCypher('dummy_token')
+    service.get_utxo = AsyncMock(return_value=[
+        {'txid': 'a' * 64, 'vout': 0, 'satoshis': 50_000_000, 'confirmations': 3}
     ])
-    
-    fake_resp = AsyncMock()
-    fake_resp.status = 201
-    fake_resp.json = AsyncMock(return_value={'tx': {'hash': 'fake_txid_123'}})
-    
-    fake_post = AsyncMock()
-    fake_post.__aenter__ = AsyncMock(return_value=fake_resp)
-    fake_post.__aexit__ = AsyncMock(return_value=False)
-    
-    fake_session = AsyncMock()
-    fake_session.closed = False
-    fake_session.post = lambda *a, **kw: fake_post
-    svc._get_session = AsyncMock(return_value=fake_session)
+    sender = Key(network='litecoin')
+    recipient = Key(network='litecoin')
+    broadcast = Mock(return_value={'txid': 'b' * 64})
+    monkeypatch.setattr('bot.services.crypto_wallets.Service', Mock(return_value=Mock(sendrawtransaction=broadcast)))
 
-    key = Key(network='litecoin')
-    wif = key.wif()
-    to_addr = Key(network='litecoin').address()
-    
-    print(f"Отправляем: 0.1 LTC")
-    print(f"UTXO: 0.5 LTC (50000000 sat)")
-    print(f"Комиссия: 0.001 LTC (100000 sat)")
-    print(f"Ожидаемая сдача: 0.399 LTC (39900000 sat)")
-    print("-" * 40)
+    txid = await service.send_transaction(sender.wif(), recipient.address(), 0.1, 100_000)
 
-    try:
-        txid = await svc.send_transaction(wif, to_addr, 0.1)
-        print(f"\n✅ УСПЕХ: txid = {txid}")
-    except Exception as e:
-        print(f"\n❌ ОШИБКА: {e}")
-
-if __name__ == "__main__":
-    asyncio.run(test())
+    assert txid == 'b' * 64
+    broadcast.assert_called_once()
+    transaction = Transaction.parse_hex(broadcast.call_args.args[0], network='litecoin')
+    assert [(output.address, output.value) for output in transaction.outputs] == [
+        (recipient.address(), 10_000_000),
+        (sender.address(), 39_900_000),
+    ]

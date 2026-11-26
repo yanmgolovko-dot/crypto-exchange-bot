@@ -31,44 +31,8 @@ class PaymentService:
         self.db = db
 
     async def save_receipt(self, order_id: int, file_path: str) -> bool:
-        """
-        Идемпотентно сохраняет путь к чеку и переводит заявку в 'paid'.
-
-        - Если заявка не найдена — False.
-        - Если статус заявки не 'pending' (уже paid/processing/completed/...) —
-          чек не перезаписываем, False.
-        - Иначе атомарно: добавляем путь и меняем статус с expected_status='pending'.
-          Если гонка (статус уже сменился) — False.
-
-        :return: True только если чек принят впервые.
-        """
-        order = await self.db.orders.get_order(order_id)
-        if order is None:
-            logger.warning("save_receipt: заявка #%s не найдена", order_id)
-            return False
-
-        if order.status != "pending":
-            logger.info(
-                "save_receipt: заявка #%s уже в статусе '%s' — повторный чек не принимаем",
-                order_id, order.status,
-            )
-            return False
-
-        logger.info("Сохранение чека для заявки #%s, путь: %s", order_id, file_path)
-        await self.db.orders.add_bank_receipt(order_id, file_path)
-
-        ok = await self.db.orders.update_order_status(
-            order_id, "paid", expected_status="pending"
-        )
-        if not ok:
-            logger.warning(
-                "save_receipt: не удалось перевести заявку #%s в 'paid' "
-                "(статус изменился параллельно)", order_id,
-            )
-            return False
-
-        logger.info("Статус заявки #%s изменён на paid", order_id)
-        return True
+        """Сохраняет чек и переводит ожидающую заявку в paid одним запросом."""
+        return await self.db.orders.accept_bank_receipt(order_id, file_path)
 
     async def notify_admins_about_receipt(
         self,

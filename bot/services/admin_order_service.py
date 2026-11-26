@@ -12,7 +12,7 @@ from bot.services.db import Database
 from bot.services.crypto_wallets import CryptoWalletManager
 from bot.services.coupon_service import coupon_service
 from bot.services.partner_service import partner_service
-from bot.config.settings import config
+from bot.utils.tx_validator import validate_tx_hash
 
 logger = logging.getLogger(__name__)
 
@@ -24,33 +24,6 @@ class AdminOrderService:
         self.db = db
         self.wallet_manager = wallet_manager
 
-    async def _write_financial_records(self, uow, order, admin_id: int):
-        """Пишет две записи: income (маржа) + expense (сетевая).
-        Согласно варианту A: exchange_fee = commission_rub (чистая маржа),
-        network_fee_expense = network_fee_rub (компенсация сетевой).
-        """
-        commission = order.commission_rub or 0
-        network_fee = order.network_fee_rub or 0
-
-        if commission > 0:
-            await uow.finance.add_financial_record(
-                record_type='income',
-                category='exchange_fee',
-                amount=commission,
-                description=f'Маржа обменника по заявке #{order.id}',
-                order_id=order.id,
-                created_by=admin_id
-            )
-        if network_fee > 0:
-            await uow.finance.add_financial_record(
-                record_type='expense',
-                category='network_fee_expense',
-                amount=network_fee,
-                description=f'Сетевая комиссия по заявке #{order.id}',
-                order_id=order.id,
-                created_by=admin_id
-            )
-
     def _get_tx_url(self, crypto_type: str, tx_hash: str) -> str:
         """Возвращает ссылку на транзакцию в блок-эксплорере."""
         crypto = crypto_type.upper()
@@ -59,38 +32,6 @@ class AdminOrderService:
         elif crypto == 'LTC':
             return f"https://blockchair.com/litecoin/transaction/{tx_hash}"
         return f"https://blockchair.com/search?q={tx_hash}"
-
-    async def _persist_tx_hash(self, order_id: int, tx_hash: str, admin_id: int) -> None:
-        """
-        Сохраняет tx_hash в колонку exchange_orders.tx_hash (best-effort).
-
-        ВАЖНО: вызывать ТОЛЬКО пока заявка в статусе pending/processing —
-        update_order_tx_hash_checked запрещает запись в completed/cancelled.
-        Для auto-approve это значит: до блока, который ставит 'completed'.
-
-        Любые ошибки логируются и проглатываются, чтобы не срывать уведомление клиенту.
-        """
-        if not tx_hash or tx_hash == 'N/A':
-            return
-        try:
-            ok, err = await self.db.orders.update_order_tx_hash_checked(
-                order_id, tx_hash, admin_id
-            )
-            if not ok:
-                logger.warning(
-                    "[ADMIN %s] Не удалось сохранить tx_hash для заявки #%s: %s",
-                    admin_id, order_id, err,
-                )
-            else:
-                logger.info(
-                    "[ADMIN %s] tx_hash сохранён в БД для заявки #%s",
-                    admin_id, order_id,
-                )
-        except Exception:
-            logger.exception(
-                "[ADMIN %s] Ошибка сохранения tx_hash для заявки #%s — продолжаем",
-                admin_id, order_id,
-            )
 
     async def _notify_user_about_completion(self, bot: Bot, order, tx_hash: str):
         """Отправляет клиенту сообщение о завершении заявки с хешем и ссылкой."""
@@ -198,7 +139,7 @@ class AdminOrderService:
         wallets = await self.db.get_all_wallets(crypto_type=order.crypto_type, include_inactive=False)
         if not wallets:
             logger.warning(f"[ADMIN {admin_id}] Нет активных кошельков {order.crypto_type} для заявки #{order_id}")
-            await self.db.update_order_status(order_id, 'paid', 'Нет кошельков, блокировка снята')
+            await self.db.orders.update_order_status(order_id, 'paid', 'Нет кошельков, блокировка снята', expected_status='processing')
             return {'success': False, 'error': f'Нет активных кошельков {order.crypto_type}'}
 
         fee_sat = await self.wallet_manager.get_fixed_fee_sat(order.crypto_type)
@@ -220,7 +161,7 @@ class AdminOrderService:
 
         if not selected_wallet:
             logger.warning(f"[ADMIN {admin_id}] Недостаточно средств для заявки #{order_id}")
-            await self.db.update_order_status(order_id, 'paid', 'Недостаточно средств, блокировка снята')
+            await self.db.orders.update_order_status(order_id, 'paid', 'Недостаточно средств, блокировка снята', expected_status='processing')
             return {
                 'success': False,
                 'error': f'Нет кошельков с достаточным балансом. Требуется {required_amount:.8f} {order.crypto_type}'
@@ -234,27 +175,22 @@ class AdminOrderService:
             wallet=selected_wallet
         )
         if not tx_result['success']:
-            logger.error(f"[ADMIN {admin_id}] Ошибка отправки транзакции по заявке #{order_id}: {tx_result.get('error')}")
-            await self.db.update_order_status(order_id, 'paid', f'Ошибка отправки: {tx_result.get("error")}')
-            return {'success': False, 'error': tx_result.get('error', 'Неизвестная ошибка')}
+            logger.error("Не удалось подтвердить отправку по заявке #%s: %s", order_id, tx_result.get('error'))
+            return {'success': False, 'error': 'Заявка оставлена в обработке. Сверьте выплату с блокчейном.'}
 
-        tx_hash = tx_result.get('tx_hash') or 'N/A'
-        logger.info(f"[ADMIN {admin_id}] Транзакция отправлена, tx_hash={tx_hash}")
+        tx_hash = tx_result.get('tx_hash') or ''
+        ok, error = validate_tx_hash(order.crypto_type, tx_hash)
+        if not ok:
+            logger.error("Некорректный хеш выплаты по заявке #%s: %s", order_id, error)
+            return {'success': False, 'error': 'Заявка оставлена в обработке. Сверьте выплату с блокчейном.'}
 
-        # 🔗 Сохраняем tx_hash в БД, ПОКА заявка в статусе 'processing'
-        # (update_order_tx_hash_checked разрешает запись только в pending/processing).
-        await self._persist_tx_hash(order_id, tx_hash, admin_id)
-
-        # Теперь переводим в completed и пишем финансы.
-        async with self.db.uow() as uow:
-            await uow.orders.update_order_status(
-                order_id,
-                'completed',
-                f"Подтверждено админом {admin_id}. TX: {tx_hash}",
-                admin_id
-            )
-            await self._write_financial_records(uow, order, admin_id)
-            await uow.commit()
+        tx_hash = tx_hash.strip()
+        logger.info("Транзакция по заявке #%s отправлена, tx_hash=%s", order_id, tx_hash)
+        completed = await self.db.orders.complete_with_finance(
+            order, tx_hash, admin_id, f"Подтверждено админом {admin_id}. TX: {tx_hash}"
+        )
+        if not completed:
+            return {'success': False, 'error': 'Не удалось завершить заявку. Сверьте выплату с блокчейном.'}
 
         logger.info(f"[ADMIN {admin_id}] Заявка #{order_id} завершена, финансовые записи созданы")
 
@@ -310,27 +246,19 @@ class AdminOrderService:
         if not order:
             logger.warning(f"[ADMIN {admin_id}] Заявка #{order_id} не найдена")
             return False, "Заявка не найдена"
-        if order.status == 'completed':
-            logger.warning(f"[ADMIN {admin_id}] Заявка #{order_id} уже завершена")
-            return False, "Заявка уже завершена"
+        if order.status != 'processing':
+            return False, "Заявка должна быть в обработке"
 
-        ok, err = await self.db.orders.update_order_tx_hash_checked(order_id, tx_hash, admin_id)
+        ok, error = validate_tx_hash(order.crypto_type, tx_hash)
         if not ok:
-            logger.warning(
-                f"[ADMIN {admin_id}] Хеш отклонён для заявки #{order_id}: {err}. "
-                f"Заявка НЕ переводится в completed."
-            )
-            return False, err
+            return False, error
 
-        async with self.db.uow() as uow:
-            await uow.orders.update_order_status(
-                order_id,
-                'completed',
-                f"Хеш введён админом {admin_id}",
-                admin_id
-            )
-            await self._write_financial_records(uow, order, admin_id)
-            await uow.commit()
+        tx_hash = tx_hash.strip()
+        completed = await self.db.orders.complete_with_finance(
+            order, tx_hash, admin_id, f"Хеш введён админом {admin_id}"
+        )
+        if not completed:
+            return False, "Статус или хеш заявки изменился"
 
         logger.info(f"[ADMIN {admin_id}] Заявка #{order_id} завершена, финансовые записи созданы")
 
@@ -341,15 +269,13 @@ class AdminOrderService:
 
     async def reject_order(self, order_id: int, admin_id: int) -> bool:
         logger.info(f"[ADMIN {admin_id}] Отклонение заявки #{order_id}")
-        async with self.db.uow() as uow:
-            await uow.orders.update_order_status(
-                order_id,
-                'cancelled',
-                f"Отклонено админом {admin_id}",
-                admin_id
-            )
-            await uow.commit()
-        return True
+        order = await self.db.get_order(order_id)
+        if not order or order.status not in {'pending', 'paid'}:
+            return False
+        return await self.db.orders.update_order_status(
+            order_id, 'cancelled', f'Отклонено админом {admin_id}', admin_id,
+            expected_status=order.status,
+        )
 
     async def request_receipt(self, order_id: int, user_id: int) -> bool:
         logger.debug(f"Запрос чека для заявки #{order_id}")

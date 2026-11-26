@@ -190,7 +190,7 @@ async def test_update_order_tx_hash(db):
         crypto_address="addr"
     )
 
-    tx_hash = "abcdef1234567890"
+    tx_hash = "abcdef1234567890" * 4
     await repo.update_order_tx_hash(order_id, tx_hash, admin_id=999)
 
     order = await repo.get_order(order_id)
@@ -242,3 +242,33 @@ async def test_pending_orders_for_reminder(db):
     order = await repo.get_order(order_id)
     assert order.reminder_count == 1
     assert order.last_reminder_at is not None
+
+@pytest.mark.asyncio
+async def test_receipt_and_completion_are_applied_once(db):
+    await db.users.add_or_update_user(12345, 'tester', 'Test', 'User')
+    repo = db.orders
+    order_id = await repo.create_order(
+        user_id=12345, username="tester", crypto_type="BTC",
+        amount_rub=10000, amount_crypto=0.002, rate=5000000,
+        fee_percent=2.5, crypto_address="test-address",
+        commission_rub=300, network_fee_rub=40,
+    )
+    assert await repo.accept_bank_receipt(order_id, "first.pdf")
+    assert not await repo.accept_bank_receipt(order_id, "second.pdf")
+    order = await repo.get_order(order_id)
+    assert order.bank_receipt == "first.pdf"
+    assert order.paid_at is not None
+
+    tx_hash = "a" * 64
+    assert not await repo.complete_with_finance(order, tx_hash, 123, "test")
+    assert await repo.update_order_status(order_id, "processing", expected_status="paid")
+    assert await repo.complete_with_finance(order, tx_hash, 123, "test")
+    assert not await repo.complete_with_finance(order, tx_hash, 123, "test")
+    completed = await repo.get_order(order_id)
+    assert completed.status == "completed"
+    assert completed.tx_hash == tx_hash
+    cursor = await repo.conn.execute(
+        "SELECT category, amount FROM financial_records WHERE order_id = ? ORDER BY category",
+        (order_id,),
+    )
+    assert [tuple(row) for row in await cursor.fetchall()] == [("exchange_fee", 300), ("network_fee_expense", 40)]
