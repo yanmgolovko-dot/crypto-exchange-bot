@@ -94,9 +94,14 @@ class SelectCryptoStep(OrderCreationStep):
 
 
 class SelectCurrencyStep(OrderCreationStep):
+    def _prompt(self) -> str:
+        return f"<b>Покупка {self.data.crypto_type}</b>\n\nВ какой валюте указать сумму?"
+
+    async def send_prompt(self, message: Message):
+        await message.answer(self._prompt(), reply_markup=currency_choice_keyboard(self.data.crypto_type))
+
     async def display(self, message: Message, services: Dict[str, Any]):
-        text = f"Выберите, в чём вы хотите ввести сумму для {self.data.crypto_type}:"
-        await message.edit_text(text, reply_markup=currency_choice_keyboard(self.data.crypto_type))
+        await message.edit_text(self._prompt(), reply_markup=currency_choice_keyboard(self.data.crypto_type))
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         return False
@@ -242,6 +247,17 @@ class PromoOrCouponStep(OrderCreationStep):
     async def display(self, message: Message, services: Dict[str, Any]):
         db = services['db']
         order_amount = await self._get_order_amount()
+        quote = await services['order_service'].calculate_order(
+            crypto_type=self.data.crypto_type, input_type=self.data.input_type,
+            amount=self.data.amount, rate=self.data.rate,
+        )
+        if not quote:
+            raise StepError("Не удалось получить расчёт. Попробуйте ещё раз.")
+        preview = (
+            "<b>Предварительный расчёт</b>\n\n"
+            f"Отдаёте  <b>{quote['gross_amount']:,.0f} ₽</b>\n"
+            f"Получаете  <b>{quote['amount_crypto']:.8f} {self.data.crypto_type}</b>\n\n"
+        )
         coupons = await db.get_user_coupons(self.data.user_id)
         valid_coupons = []
         for c in coupons:
@@ -250,11 +266,11 @@ class PromoOrCouponStep(OrderCreationStep):
         if valid_coupons:
             text = f"🎁 <b>У вас есть купоны!</b>\n\nВыберите купон для скидки или пропустите этот шаг.\n\nСумма заявки: {order_amount:,.0f} ₽"
             keyboard = coupons_selection_keyboard(valid_coupons, skip_cb="skip_promo_or_coupon")
-            await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+            await message.answer(preview + text, reply_markup=keyboard, parse_mode="HTML")
         else:
             text = f"🎁 <b>Промокод или купон</b>\n\nЕсли у вас есть промокод или купон, введите его ниже.\nИли нажмите «Пропустить», чтобы продолжить без скидки."
             keyboard = InlineKeyboardBuilder().button(text="⏩ Пропустить", callback_data="skip_promo_or_coupon").button(text="🔙 Назад", callback_data="back_to_amount").as_markup()
-            await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+            await message.answer(preview + text, reply_markup=keyboard, parse_mode="HTML")
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         code = message.text.strip()

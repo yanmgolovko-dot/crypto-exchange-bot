@@ -9,7 +9,7 @@ def main_menu_keyboard() -> ReplyKeyboardMarkup:
     Главное меню покупки BTC и LTC.
     """
     keyboard = [
-        [KeyboardButton(text="💰 Купить криптовалюту")],
+        [KeyboardButton(text="Купить BTC"), KeyboardButton(text="Купить LTC")],
         [KeyboardButton(text="📋 Мои заявки"), KeyboardButton(text="👤 Личный кабинет")],
         [KeyboardButton(text="💬 Поддержка"), KeyboardButton(text="❓ Помощь")],
         [KeyboardButton(text="📝 Отзывы"), KeyboardButton(text="🎰 Колесо Фортуны")],

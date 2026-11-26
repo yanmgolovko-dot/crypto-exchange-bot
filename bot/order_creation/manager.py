@@ -5,7 +5,7 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 
 from .dto import OrderCreationData
-from .steps import OrderCreationStep, SelectCryptoStep
+from .steps import OrderCreationStep, SelectCryptoStep, SelectCurrencyStep
 from .exceptions import OrderCreationError
 
 logger = logging.getLogger(__name__)
@@ -17,9 +17,14 @@ class OrderCreationManager:
         self.data = OrderCreationData(user_id=user_id, username=username)
         self.current_step: Optional[OrderCreationStep] = None
 
-    async def start(self, message: Message, services: Dict[str, Any]):
+    async def start(self, message: Message, services: Dict[str, Any], coin: Optional[str] = None):
         # Шоп работает всегда — блокировка режима относится только к P2P Обмену
         # (см. bot/handlers/p2p.py и exchange_enabled).
+        if coin:
+            self.data.crypto_type = coin
+            self.current_step = SelectCurrencyStep(self.data, self.state)
+            await self.current_step.send_prompt(message)
+            return
         self.current_step = SelectCryptoStep(self.data, self.state)
         logger.info(f"[{self.data.user_id}] Запуск процесса создания заявки. Первый шаг: {self.current_step.__class__.__name__}")
         await self.current_step.display(message, services)

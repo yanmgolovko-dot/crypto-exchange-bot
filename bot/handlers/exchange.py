@@ -157,14 +157,15 @@ async def process_invalid_receipt(message: Message, state: FSMContext):
     await message.answer("❌ Пожалуйста, отправьте PDF-файл с чеком.")
 
 
-@router.message(F.text == "💰 Купить криптовалюту")
+@router.message(F.text.in_({"💰 Купить криптовалюту", "Купить BTC", "Купить LTC"}))
 async def buy_crypto(message: Message, state: FSMContext, **services):
     user_id = message.from_user.id
     if user_id in user_managers:
         del user_managers[user_id]
     manager = OrderCreationManager(state, user_id, message.from_user.username)
     user_managers[user_id] = manager
-    await manager.start(message, services)
+    coin = {"Купить BTC": "BTC", "Купить LTC": "LTC"}.get(message.text)
+    await manager.start(message, services, coin=coin)
 
 
 @router.message(HasActiveManagerFilter())
