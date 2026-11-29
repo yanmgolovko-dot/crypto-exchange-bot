@@ -52,6 +52,7 @@ async def send_settings_menu(user_id: int, bot: Bot):
     activity_status = "✅ Включены" if activity_config.get('enabled') else "❌ Отключены"
 
     keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Тарифы покупки BTC / LTC", callback_data="shop_tariffs")
     keyboard.button(text=f"💰 Комиссия ({fee}%)", callback_data="admin_set_fee")
     keyboard.button(text=f"₿ Комиссия сети BTC ({network_fee_btc} sat)", callback_data="admin_set_network_fee_btc")
     keyboard.button(text=f"Ł Комиссия сети LTC ({network_fee_ltc} sat)", callback_data="admin_set_network_fee_ltc")
@@ -140,6 +141,7 @@ async def admin_settings_menu(callback: CallbackQuery):
     activity_status = "✅ Включены" if activity_config.get('enabled') else "❌ Отключены"
 
     keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Тарифы покупки BTC / LTC", callback_data="shop_tariffs")
     keyboard.button(text=f"💰 Комиссия ({fee}%)", callback_data="admin_set_fee")
     keyboard.button(text=f"₿ Комиссия сети BTC ({network_fee_btc} sat)", callback_data="admin_set_network_fee_btc")
     keyboard.button(text=f"Ł Комиссия сети LTC ({network_fee_ltc} sat)", callback_data="admin_set_network_fee_ltc")

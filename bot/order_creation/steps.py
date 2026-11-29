@@ -407,7 +407,7 @@ class ConfirmationStep(OrderCreationStep):
             text += f"Купон  {html.escape(self.data.coupon_code)}\n"
 
         if calc_result['markup_floor_applied'] and (self.data.discount_percent or self.data.coupon_code):
-            text += "Минимальная надценка за покупку — 900 ₽.\n"
+            text += f"Минимальная надценка за покупку — {calc_result['minimum_markup_rub']:,.2f} ₽.\n"
 
         await message.answer(text, reply_markup=confirm_order_keyboard(0), parse_mode="HTML")
 

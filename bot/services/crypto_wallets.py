@@ -588,7 +588,8 @@ class CryptoWalletManager:
 
     async def send_transaction_real(self, order_id: int, crypto_type: str,
                                     to_address: str, amount: float,
-                                    wallet: Optional[Wallet] = None) -> Dict:
+                                    wallet: Optional[Wallet] = None,
+                                    fee_sat: Optional[int] = None) -> Dict:
         logger.info(f"Запуск отправки криптовалюты по заявке #{order_id}, сумма {amount} {crypto_type}")
         if wallet is None:
             wallet = await db.get_wallet(crypto_type=crypto_type)
@@ -602,7 +603,8 @@ class CryptoWalletManager:
             private_key_wif = decrypt_private_key(wallet.private_key)
             if not private_key_wif:
                 return {'success': False, 'error': 'Пустой приватный ключ'}
-            fee_sat = await self.get_fixed_fee_sat(crypto_type)
+            if fee_sat is None:
+                fee_sat = await self.get_fixed_fee_sat(crypto_type)
             if crypto_type == 'BTC':
                 txid = await self.btc.send_transaction(private_key_wif, to_address, amount, fee_sat)
             elif crypto_type == 'LTC':

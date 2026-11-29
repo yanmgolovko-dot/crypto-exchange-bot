@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 
 from bot.services.db import Database
-from bot.services.wallet_funding import estimate_restock_rate
+from bot.services.shop_tariff import SHOP_TARIFF_DEFAULTS, estimate_restock_rate
 
 logger = logging.getLogger(__name__)
 
@@ -26,26 +26,9 @@ def _ceil_crypto(value: float) -> float:
 class OrderService:
     """Сервис для расчёта и создания заявок."""
 
-    MIN_MARKUP_RUB = Decimal("900.00")
-
-    DEFAULT_NETWORK_FEE_SAT = {
-        'BTC': 800,
-        'LTC': 2000
-    }
-
     def __init__(self, db: Database, crypto_api):
         self.db = db
         self.crypto_api = crypto_api
-
-    async def get_network_fee_sat(self, crypto_type: str) -> int:
-        """Читает фиксированную комиссию сети из настроек (в satoshi)."""
-        key = f'network_fee_{crypto_type.lower()}_sat'
-        default = self.DEFAULT_NETWORK_FEE_SAT.get(crypto_type, 0)
-        try:
-            value = await self.db.get_setting(key, str(default))
-            return int(value)
-        except (ValueError, TypeError):
-            return default
 
     async def get_shop_market_rate(self, crypto_type: str) -> Optional[float]:
         if crypto_type == "BTC":
@@ -54,15 +37,19 @@ class OrderService:
             return await self.crypto_api.get_ltc_price_rub()
         return None
 
-    async def get_shop_rate(self, crypto_type: str, market_rate: Optional[float] = None) -> Optional[float]:
-        if crypto_type not in self.DEFAULT_NETWORK_FEE_SAT:
+    async def get_shop_rate(
+        self, crypto_type: str, market_rate: Optional[float] = None,
+        *, tariff: Optional[dict[str, str]] = None,
+    ) -> Optional[float]:
+        if crypto_type not in SHOP_TARIFF_DEFAULTS:
             return None
         if market_rate is None:
             market_rate = await self.get_shop_market_rate(crypto_type)
         if not market_rate or not math.isfinite(market_rate) or market_rate <= 0:
             return None
         actual_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
-        restock_cost = estimate_restock_rate(crypto_type, market_rate)
+        tariff = tariff if tariff is not None else await self.db.settings.get_shop_tariff(crypto_type)
+        restock_cost = estimate_restock_rate(market_rate, tariff)
         return float(max(restock_cost, actual_cost or Decimal(0)))
 
     async def calculate_order(
@@ -79,12 +66,15 @@ class OrderService:
             f"amount={amount}, discount={discount_percent}%, coupon={coupon_data}"
         )
 
-        rate = await self.get_shop_rate(crypto_type, market_rate=rate)
+        if crypto_type not in SHOP_TARIFF_DEFAULTS:
+            return None
+        tariff = await self.db.settings.get_shop_tariff(crypto_type)
+        rate = await self.get_shop_rate(crypto_type, market_rate=rate, tariff=tariff)
         if rate is None:
             logger.error("Не удалось получить курс криптовалюты")
             return None
 
-        fee_percent_config = Decimal(str(await self.db.get_exchange_fee()))
+        fee_percent_config = Decimal(tariff['percent'])
         if not fee_percent_config.is_finite() or fee_percent_config < 0:
             logger.error("Некорректная процентная надценка")
             return None
@@ -117,13 +107,14 @@ class OrderService:
                 markup *= 1 - discount / 100
             else:
                 markup -= discount
-        target_fee_rub = max(self.MIN_MARKUP_RUB, markup).quantize(
+        minimum_markup = Decimal(tariff['minimum'])
+        target_fee_rub = max(minimum_markup, markup).quantize(
             Decimal("0.01"), rounding=ROUND_HALF_UP
         )
 
         # Скрытая сетевая комиссия: закладывается в gross_amount, клиент её не видит
         # отдельной строкой, но платит. Платит её обменник из gross_amount в сеть.
-        network_fee_sat = await self.get_network_fee_sat(crypto_type)
+        network_fee_sat = int(tariff['outbound'])
         network_fee_crypto = network_fee_sat / 1e8
         network_fee_rub = network_fee_crypto * rate
         logger.debug(
@@ -155,7 +146,8 @@ class OrderService:
             'discount_percent': discount_percent,
             'input_type': input_type,
             'commission_rub': float(target_fee_rub),
-            'markup_floor_applied': markup < self.MIN_MARKUP_RUB,
+            'markup_floor_applied': markup < minimum_markup,
+            'minimum_markup_rub': float(minimum_markup),
             'network_fee_rub': round(network_fee_rub, 2),
             'network_fee_crypto': round(network_fee_crypto, 8),
             'network_fee_sat': network_fee_sat,

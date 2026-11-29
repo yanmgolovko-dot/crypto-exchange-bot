@@ -6,6 +6,7 @@ from typing import Optional
 
 from .base import BaseRepository, db_retry
 from bot.config.settings import config
+from bot.services.shop_tariff import SHOP_TARIFF_DEFAULTS, shop_tariff_key
 
 logger = logging.getLogger(__name__)
 
@@ -46,6 +47,21 @@ class SettingsRepository(BaseRepository):
             await self.conn.commit()
             logger.debug(f"Настройка {key} сохранена")
             return True
+
+    @db_retry()
+    async def get_shop_tariff(self, coin: str) -> dict[str, str]:
+        defaults = SHOP_TARIFF_DEFAULTS[coin]
+        keys = {field: shop_tariff_key(coin, field) for field in (*defaults, "percent")}
+        names = (*keys.values(), "exchange_fee")
+        placeholders = ", ".join("?" for _ in names)
+        async with self.lock:
+            cursor = await self.conn.execute(
+                f"SELECT key, value FROM system_settings WHERE key IN ({placeholders})", names,
+            )
+            configured = dict(await cursor.fetchall())
+        tariff = {field: configured.get(keys[field], default) for field, default in defaults.items()}
+        tariff["percent"] = configured.get(keys["percent"]) or configured.get("exchange_fee", str(config.EXCHANGE_FEE))
+        return tariff
 
     @db_retry()
     async def get_exchange_fee(self) -> float:

@@ -142,7 +142,9 @@ class AdminOrderService:
             await self.db.orders.update_order_status(order_id, 'paid', 'Нет кошельков, блокировка снята', expected_status='processing')
             return {'success': False, 'error': f'Нет активных кошельков {order.crypto_type}'}
 
-        fee_sat = await self.wallet_manager.get_fixed_fee_sat(order.crypto_type)
+        fee_sat = round((order.network_fee_crypto or 0) * 100_000_000)
+        if not fee_sat:
+            fee_sat = await self.wallet_manager.get_fixed_fee_sat(order.crypto_type)
         fee_estimate = fee_sat / 1e8
         required_amount = order.amount_crypto + fee_estimate
         logger.debug(f"Необходимая сумма с учётом комиссии ({fee_estimate} {order.crypto_type}): {required_amount} {order.crypto_type}")
@@ -172,7 +174,8 @@ class AdminOrderService:
             crypto_type=order.crypto_type,
             to_address=order.crypto_address,
             amount=order.amount_crypto,
-            wallet=selected_wallet
+            wallet=selected_wallet,
+            fee_sat=fee_sat,
         )
         if not tx_result['success']:
             logger.error("Не удалось подтвердить отправку по заявке #%s: %s", order_id, tx_result.get('error'))
