@@ -179,6 +179,17 @@ class WalletRepository(BaseRepository):
             return True
 
     @db_retry()
+    async def activate_wallet(self, wallet_id: int) -> bool:
+        async with self.lock:
+            cursor = await self.conn.execute("""
+                UPDATE exchange_wallets SET is_active = 1, last_balance_check = NULL,
+                    confirmed_reserve_units = 0, confirmed_reserve_at = NULL
+                WHERE id = ? AND is_active = 0
+            """, (wallet_id,))
+            await self.conn.commit()
+            return cursor.rowcount == 1
+
+    @db_retry()
     async def deactivate_wallet(self, wallet_id: int) -> bool:
         """
         Мягкое удаление кошелька (установка is_active = 0).

@@ -563,6 +563,23 @@ def init_db_sync():
     except sqlite3.OperationalError as e:
         logger.warning(f"Не удалось создать idx_promo_owner: {e}")
 
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS user_acquisition (
+            user_id INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+            source TEXT NOT NULL,
+            recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS order_prompts (
+            storage_key TEXT PRIMARY KEY,
+            state TEXT NOT NULL,
+            context TEXT NOT NULL
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referred_by)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_orders_user_status ON exchange_orders(user_id, status)")
+
     # ===== НАСТРОЙКИ МИНИ-ИГРЫ =====
     c.execute("INSERT OR IGNORE INTO system_settings (key, value) VALUES ('spin_threshold', '5')")
     default_prizes = '[{"min":1,"max":30,"type":"nothing","text":"Пусто"},{"min":31,"max":45,"type":"coupon","value":5,"text":"Купон 5%"},{"min":46,"max":55,"type":"coupon","value":10,"text":"Купон 10%"},{"min":56,"max":62,"type":"balance","value":50,"text":"50 ₽ на баланс"},{"min":63,"max":63,"type":"balance","value":100,"text":"100 ₽ на баланс"},{"min":64,"max":64,"type":"balance","value":500,"text":"500 ₽ на баланс"}]'

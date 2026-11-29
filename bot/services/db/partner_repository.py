@@ -138,9 +138,15 @@ class PartnerRepository(BaseRepository):
         """Возвращает список (referrer_id, level) для пользователя до max_level."""
         async with self.lock:
             cursor = await self.conn.execute("""
-                SELECT referrer_id, level FROM referral_tree
-                WHERE referred_id = ? AND level <= ?
-                ORDER BY level ASC
+                WITH RECURSIVE chain(id, level, path) AS (
+                    SELECT user_id, 0, printf('/%d/', user_id) FROM users WHERE user_id = ?
+                    UNION ALL
+                    SELECT parent.user_id, chain.level + 1, chain.path || printf('%d/', parent.user_id)
+                    FROM chain JOIN users child ON child.user_id = chain.id
+                    JOIN users parent ON parent.user_id = child.referred_by
+                    WHERE chain.level < ? AND instr(chain.path, printf('/%d/', parent.user_id)) = 0
+                )
+                SELECT id, level FROM chain WHERE level > 0 ORDER BY level
             """, (user_id, max_level))
             rows = await cursor.fetchall()
             return [(row[0], row[1]) for row in rows]
@@ -148,14 +154,19 @@ class PartnerRepository(BaseRepository):
     @db_retry()
     async def get_downline_count(self, user_id: int, level: int = None) -> int:
         """Количество рефералов на определённом уровне (или всех)."""
-        query = "SELECT COUNT(*) FROM referral_tree WHERE referrer_id = ?"
-        params = [user_id]
-        if level is not None:
-            query += " AND level = ?"
-            params.append(level)
-        cursor = await self.conn.execute(query, params)
-        count = (await cursor.fetchone())[0]
-        return count
+        async with self.lock:
+            cursor = await self.conn.execute("""
+                WITH RECURSIVE downline(id, depth, path) AS (
+                    SELECT user_id, 0, printf('/%d/', user_id) FROM users WHERE user_id = ?
+                    UNION ALL
+                    SELECT child.user_id, downline.depth + 1, downline.path || printf('%d/', child.user_id)
+                    FROM downline JOIN users child ON child.referred_by = downline.id
+                    WHERE (? IS NULL OR downline.depth < ?)
+                      AND instr(downline.path, printf('/%d/', child.user_id)) = 0
+                )
+                SELECT COUNT(*) FROM downline WHERE depth > 0 AND (? IS NULL OR depth = ?)
+            """, (user_id, level, level, level, level))
+            return (await cursor.fetchone())[0]
 
     # ===== Withdraw Requests =====
     @db_retry()

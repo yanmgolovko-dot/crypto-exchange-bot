@@ -11,7 +11,6 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.user_service import UserService
 from bot.services.coupon_service import coupon_service
-from bot.services.partner_service import partner_service
 from bot.keyboards import main_menu_keyboard, exchange_menu_keyboard, exchange_crypto_select_keyboard
 from bot.services.db import db
 from bot.utils.helpers import escape_html
@@ -79,15 +78,16 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
     await state.clear()
 
     args = message.text.split()
+    payload = args[1] if len(args) > 1 else ""
     referred_by = None
-    if len(args) > 1:
+    if payload:
         try:
             referred_by = await _resolve_referrer(args[1])
         except Exception as e:
             logger.warning(f"[{user_id}] Ошибка парсинга реф. параметра: {e}")
 
     try:
-        await user_service.register_or_update(
+        is_new = await user_service.register_or_update(
             user_id=user_id,
             username=username,
             first_name=first_name,
@@ -97,9 +97,8 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
         )
         await coupon_service.give_welcome_coupon(user_id)
 
-        if referred_by:
-            # Строим дерево для всех, без проверки на наличие в таблице partners
-            await partner_service.build_referral_tree(user_id, referred_by)
+        if is_new and not referred_by and re.fullmatch(r"src_[a-z0-9_-]{1,48}", payload):
+            await db.users.record_acquisition_source(user_id, payload[4:])
             
     except Exception as e:
         logger.error(f"[{user_id}] Ошибка при регистрации пользователя: {e}", exc_info=True)

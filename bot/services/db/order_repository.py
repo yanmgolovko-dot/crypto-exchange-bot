@@ -466,6 +466,9 @@ class OrderRepository(BaseRepository):
                 WHERE status = 'pending'
                 AND (julianday('now') - julianday(created_at)) * 24 * 60 >= ?
                 AND reminder_count < ?
+                AND EXISTS (
+                    SELECT 1 FROM users u WHERE u.user_id = exchange_orders.user_id AND u.notifications_enabled = 1
+                )
             """, (minutes, max_reminders))
             rows = await cursor.fetchall()
             return [Order(**dict(row)) for row in rows]

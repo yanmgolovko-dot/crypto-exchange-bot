@@ -37,6 +37,7 @@ async def ref_links_menu(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     kb = InlineKeyboardBuilder()
     kb.button(text="✏️ Изменить реф. код пользователя", callback_data="admin_ref_change_start")
+    kb.button(text="Источники рекламы", callback_data="admin_acquisition")
     kb.button(text="🔙 Назад в админку", callback_data="admin_back_main")
     kb.adjust(1)
 
@@ -227,3 +228,25 @@ async def ref_new_code_received(message: Message, state: FSMContext, bot: Bot):
             )
 
     await state.clear()
+
+@router.callback_query(F.data == "admin_acquisition")
+async def acquisition_stats(callback: CallbackQuery, bot: Bot):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await callback.answer()
+    username = (await bot.get_me()).username
+    lines = [
+        "<b>Источники рекламы</b>",
+        "Для каждой площадки задайте своё имя после src_. Например, для визитки:",
+        f"<code>https://t.me/{username}?start=src_card</code>",
+        "",
+        "<b>Источник · Новые клиенты → Первый обмен</b>",
+    ]
+    rows = await db.users.acquisition_stats()
+    lines.extend(f"{escape_html(source)} · {visitors} → {buyers}" for source, visitors, buyers in rows)
+    if not rows:
+        lines.append("По рекламным ссылкам пока нет регистраций.")
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Назад", callback_data="admin_ref_links_menu")
+    await callback.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=keyboard.as_markup())

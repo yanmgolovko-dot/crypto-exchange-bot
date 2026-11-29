@@ -130,19 +130,27 @@ async def admin_finance_stats(callback: CallbackQuery, admin_finance_service: Ad
 
 
 @router.callback_query(F.data == "admin_finance_charts")
-async def admin_finance_charts(callback: CallbackQuery):
+async def admin_finance_charts(callback: CallbackQuery, admin_finance_service: AdminFinanceService):
     if not await is_admin(callback.from_user.id):
         await callback.answer("⛔ Нет доступа", show_alert=True)
         return
 
+    rows = await admin_finance_service.get_daily_stats(days=7)
+    peak = max((row["volume"] for row in rows), default=0)
+    lines = ["<b>Оборот и комиссия по дням</b>", ""]
+    for row in reversed(rows):
+        width = max(1, round(row["volume"] / peak * 12)) if peak and row["volume"] > 0 else 0
+        bar = "━" * width + "─" * (12 - width)
+        lines.append(
+            f'{row["date"]} · {row["orders_count"]} заявок\n'
+            f'<code>{bar}</code>  {row["volume"]:,.0f} ₽\n'
+            f'Комиссия {row["fee_earned"]:,.0f} ₽'
+        )
+    if not rows:
+        lines.append("За последние 7 дней завершённых обменов нет.")
     keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="🔙 Назад", callback_data="admin_finance_menu")
-
-    text = (
-        "📈 Функция построения графиков находится в разработке.\n\n"
-        "Пока вы можете посмотреть статистику в разделе «📊 Статистика»."
-    )
-    await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup())
+    keyboard.button(text="Назад", callback_data="admin_finance_menu")
+    await safe_edit_message(callback.message, "\n\n".join(lines), reply_markup=keyboard.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 

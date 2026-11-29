@@ -73,7 +73,6 @@ async def broadcast_confirm(callback: CallbackQuery, state: FSMContext, bot: Bot
     admin_id = callback.from_user.id
     data = await state.get_data()
     text = data['text']
-    total = data['total_users']
 
     await safe_edit_message(callback.message, "🔄 Начинаю рассылку...")
     await callback.answer()
@@ -82,7 +81,11 @@ async def broadcast_confirm(callback: CallbackQuery, state: FSMContext, bot: Bot
     sent = 0
     failed = 0
     
+    skipped = 0
     for user in users:
+        if not user.notifications_enabled:
+            skipped += 1
+            continue
         try:
             # Отправляем с parse_mode="HTML"
             await bot.send_message(user.user_id, text, parse_mode="HTML", disable_web_page_preview=True)
@@ -96,7 +99,8 @@ async def broadcast_confirm(callback: CallbackQuery, state: FSMContext, bot: Bot
         f"📊 <b>Рассылка завершена</b>\n\n"
         f"✅ Успешно: {sent}\n"
         f"❌ Ошибок: {failed}\n"
-        f"Всего: {total}"
+        f"🔕 Уведомления отключены: {skipped}\n"
+        f"Всего: {len(users)}"
     )
     await safe_edit_message(callback.message, result_text, parse_mode="HTML")
 

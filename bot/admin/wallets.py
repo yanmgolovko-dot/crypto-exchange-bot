@@ -311,12 +311,17 @@ async def admin_wallet_deactivate_confirm(callback: CallbackQuery, admin_wallet_
     await admin_wallet_list(callback, admin_wallet_service)
 
 
-@router.callback_query(F.data.startswith("admin_wallet_activate_"))
+@router.callback_query(F.data.regexp(r"^admin_wallet_activate_[0-9]+$"))
 async def admin_wallet_activate(callback: CallbackQuery, admin_wallet_service: AdminWalletService):
-    """Активация кошелька (в разработке, просто заглушка)."""
-    admin_id = callback.from_user.id
-    logger.info(f"[ADMIN {admin_id}] Нажата кнопка активации кошелька (заглушка)")
-    await callback.answer("⏳ Функция активации в разработке", show_alert=True)
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+
+    wallet_id = int(callback.data.rsplit("_", 1)[1])
+    if not await admin_wallet_service.db.wallets.activate_wallet(wallet_id):
+        await callback.answer("Кошелёк уже активен или отсутствует.", show_alert=True)
+        return
+    await admin_wallet_list(callback, admin_wallet_service)
 
 
 @router.callback_query(F.data.startswith("admin_wallet_hard_delete_confirm_"))

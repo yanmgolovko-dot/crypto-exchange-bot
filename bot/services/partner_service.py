@@ -28,25 +28,6 @@ class PartnerService:
             referral_code = await self.generate_referral_code(user_id)
         return await db.partners.add_partner(user_id, referral_code)
 
-    async def build_referral_tree(self, new_user_id: int, referrer_id: int):
-        """
-        При регистрации нового пользователя строит все уровни вверх.
-        Больше не требует, чтобы пригласивший был в таблице partners.
-        """
-        settings = await db.partners.get_settings()
-        max_levels = settings.max_levels
-
-        current_referrer = referrer_id
-        level = 1
-        while level <= max_levels and current_referrer:
-            # Просто добавляем связь в дерево
-            await db.partners.add_referral_link(current_referrer, new_user_id, level)
-            
-            # Идем выше по цепочке (кто пригласил текущего реферера)
-            user = await db.get_user(current_referrer)
-            current_referrer = user.referred_by if user else None
-            level += 1
-
     async def process_order_reward(self, order):
         """
         Начисляет вознаграждения партнёрам после завершения заказа.
@@ -59,19 +40,12 @@ class PartnerService:
 
         # Определяем базу для начисления (комиссия или сумма заказа)
         if settings.commission_source == 'fee':
-            base_amount = order.amount_rub * order.fee_percent / 100
+            base_amount = max(0, order.commission_rub or 0)
         else:
             base_amount = order.amount_rub
 
-        # Получаем всех рефереров до max_levels из дерева
+        # Читаем цепочку закреплённых приглашений.
         referrers = await db.partners.get_referrers_chain(order.user_id, settings.max_levels)
-
-        # СТРАХОВКА: Если дерево пустое (старые заказы), берем прямого пригласившего из users
-        if not referrers:
-            buyer = await db.get_user(order.user_id)
-            if buyer and buyer.referred_by:
-                logger.info(f"Дерево рефералов пустое для юзера {order.user_id}. Использую прямого реферера {buyer.referred_by} из users.")
-                referrers = [(buyer.referred_by, 1)]
 
         if not referrers:
             logger.debug(f"У пользователя {order.user_id} нет рефереров. Начисления отменены.")

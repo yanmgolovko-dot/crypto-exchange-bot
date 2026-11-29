@@ -95,12 +95,44 @@ class UserRepository(BaseRepository):
     @db_retry()
     async def set_referrer(self, user_id: int, referrer_id: int) -> bool:
         async with self.lock:
+            cursor = await self.conn.execute("""
+                WITH RECURSIVE ancestors(id) AS (
+                    SELECT user_id FROM users WHERE user_id = ?
+                    UNION
+                    SELECT u.referred_by FROM users u JOIN ancestors a ON u.user_id = a.id
+                    WHERE u.referred_by IS NOT NULL
+                )
+                UPDATE users SET referred_by = ?
+                WHERE user_id = ? AND referred_by IS NULL
+                  AND EXISTS (SELECT 1 FROM ancestors)
+                  AND NOT EXISTS (SELECT 1 FROM ancestors WHERE id = ?)
+                RETURNING user_id
+            """, (referrer_id, referrer_id, user_id, user_id))
+            updated = await cursor.fetchone()
+            await cursor.close()
+            await self.conn.commit()
+            return updated is not None
+
+    @db_retry()
+    async def record_acquisition_source(self, user_id: int, source: str) -> None:
+        async with self.lock:
             await self.conn.execute(
-                "UPDATE users SET referred_by = ? WHERE user_id = ? AND referred_by IS NULL",
-                (referrer_id, user_id)
+                "INSERT INTO user_acquisition (user_id, source) VALUES (?, ?) ON CONFLICT(user_id) DO NOTHING",
+                (user_id, source),
             )
             await self.conn.commit()
-            return True
+
+    @db_retry()
+    async def acquisition_stats(self):
+        async with self.lock:
+            cursor = await self.conn.execute("""
+                SELECT a.source, COUNT(*), SUM(EXISTS (
+                    SELECT 1 FROM exchange_orders o WHERE o.user_id = a.user_id AND o.status = 'completed'
+                      AND NOT EXISTS (SELECT 1 FROM financial_records f WHERE f.order_id = o.id AND f.category = 'staff_payout')
+                ))
+                FROM user_acquisition a GROUP BY a.source ORDER BY COUNT(*) DESC, a.source LIMIT 40
+            """)
+            return await cursor.fetchall()
 
     @db_retry()
     async def get_user(self, user_id: int) -> Optional[User]:

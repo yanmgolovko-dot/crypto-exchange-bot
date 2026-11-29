@@ -21,7 +21,7 @@ logging.basicConfig(
 logging.getLogger().debug("🔧 Базовая настройка логгера выполнена")
 
 from aiogram import Bot, Dispatcher
-from aiogram.fsm.storage.memory import MemoryStorage
+from bot.services.db.order_prompt_storage import OrderPromptStorage
 from aiogram.types import Message, CallbackQuery, Update
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.client.default import DefaultBotProperties
@@ -58,7 +58,7 @@ PROCESS_START_TIME = time.time()
 logger.debug("Создание сессии бота")
 session = AiohttpSession(timeout=300)
 bot = Bot(token=config.BOT_TOKEN, session=session, default=DefaultBotProperties(parse_mode="HTML"))
-dp = Dispatcher(storage=MemoryStorage())
+dp = Dispatcher(storage=OrderPromptStorage(db._connection))
 
 @dp.update.outer_middleware()
 async def log_updates(handler, event: Update, data):

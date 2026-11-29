@@ -46,8 +46,7 @@ class UserService:
             )
             logger.debug(f"[{user_id}] Основные данные сохранены. Новый: {is_new}")
 
-            if referred_by and referred_by != user_id:
-                await self.db.set_referrer(user_id, referred_by)
+            if is_new and referred_by and await self.db.set_referrer(user_id, referred_by):
                 logger.info(f"[{user_id}] Установлен реферер {referred_by}")
 
             # --- УВЕДОМЛЕНИЕ О НОВОМ ПОЛЬЗОВАТЕЛЕ ---
