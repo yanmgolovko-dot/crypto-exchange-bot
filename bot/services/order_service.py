@@ -49,6 +49,18 @@ class OrderService:
         except (ValueError, TypeError):
             return default
 
+    async def get_shop_rate(self, crypto_type: str) -> Optional[float]:
+        if crypto_type == "BTC":
+            rate = await self.crypto_api.get_btc_price_rub()
+        elif crypto_type == "LTC":
+            rate = await self.crypto_api.get_ltc_price_rub()
+        else:
+            return None
+        if not rate or not math.isfinite(rate) or rate <= 0:
+            return None
+        unit_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
+        return max(rate, float(unit_cost or 0))
+
     async def calculate_order(
         self,
         crypto_type: str,
@@ -63,12 +75,12 @@ class OrderService:
             f"amount={amount}, discount={discount_percent}%, coupon={coupon_data}"
         )
 
-        if not rate:
-            if crypto_type == "BTC":
-                rate = await self.crypto_api.get_btc_price_rub()
-            else:
-                rate = await self.crypto_api.get_ltc_price_rub()
-        if not rate:
+        if rate is None:
+            rate = await self.get_shop_rate(crypto_type)
+        elif math.isfinite(rate) and rate > 0:
+            unit_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
+            rate = max(rate, float(unit_cost or 0))
+        if not rate or not math.isfinite(rate) or rate <= 0:
             logger.error("Не удалось получить курс криптовалюты")
             return None
 
@@ -133,20 +145,18 @@ class OrderService:
             f"{network_fee_crypto:.8f} {crypto_type} = {network_fee_rub:.2f} ₽"
         )
 
-        # gross = net_amount (клиенту) + маржа обменника + сетевая (скрыто)
-        gross_raw = net_amount + target_fee_rub + network_fee_rub
-        gross_rounded = math.ceil(gross_raw / 100) * 100
-
-        # КРИТИЧНО: пользователь должен получить РОВНО введённую крипту (или больше),
-        # но никогда меньше из-за округлений gross_amount / amount_crypto.
         if input_type == 'crypto':
             amount_crypto = _ceil_crypto(amount)
         else:
             amount_crypto = _ceil_crypto(net_amount / rate)
-        logger.debug(
-            f"amount_crypto: input_type={input_type}, amount={amount}, "
-            f"net_amount={net_amount:.4f}, rate={rate:.2f} → {amount_crypto:.8f}"
+
+        # A discount or quantity rounding must not push the quote below the coin and network cost.
+        cost_floor = (Decimal(str(amount_crypto)) + Decimal(str(network_fee_crypto))) * Decimal(str(rate))
+        gross_raw = max(
+            cost_floor,
+            Decimal(str(net_amount)) + Decimal(str(target_fee_rub)) + Decimal(str(network_fee_rub)),
         )
+        gross_rounded = int((gross_raw / 100).to_integral_value(rounding=ROUND_CEILING)) * 100
 
         total_markup = gross_rounded - net_amount
         total_markup_percent = (total_markup / net_amount) * 100 if net_amount > 0 else 0

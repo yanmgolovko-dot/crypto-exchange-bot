@@ -350,6 +350,18 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
         explorer_url = get_explorer_url(order.crypto_type, order.tx_hash)
         if explorer_url: text += f"<a href='{explorer_url}'>👀 Открыть в эксплорере</a>\n"
 
+    if order.status in {"pending", "paid", "processing"} and order.order_type in (None, "shop"):
+        unit_cost = await db.wallet_fundings.latest_unit_cost_rub(order.crypto_type)
+        if unit_cost is None:
+            text += "\nСебестоимость закупки пока неизвестна.\n"
+        else:
+            network_fee_crypto = float(order.network_fee_crypto or 0)
+            cost = (order.amount_crypto + network_fee_crypto) * float(unit_cost)
+            text += (
+                f"\nПо последнему пополнению: затраты с сетью ≈ {cost:,.2f} ₽\n"
+                f"Остаток до прочих расходов ≈ {order.amount_rub - cost:,.2f} ₽\n"
+            )
+
     payout = await db.finance.get_staff_payout(order_id)
     if payout:
         text += f"💼 Выплата сотруднику · {payout[2]:,.2f} ₽ по курсу заявки\n"

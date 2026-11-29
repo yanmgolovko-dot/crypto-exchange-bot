@@ -134,9 +134,10 @@ class SelectCurrencyStep(OrderCreationStep):
 
 class EnterAmountRubStep(OrderCreationStep):
     async def display(self, message: Message, services: Dict[str, Any]):
-        crypto_api = services['crypto_api']
         db = services['db']
-        rate = await crypto_api.get_btc_price_rub() if self.data.crypto_type == "BTC" else await crypto_api.get_ltc_price_rub()
+        rate = await services['order_service'].get_shop_rate(self.data.crypto_type)
+        if rate is None:
+            raise StepError("Не удалось получить курс. Попробуйте позже.")
         self.data.rate = rate
         min_net = float(await db.get_setting('min_amount', str(config.MIN_AMOUNT)))
         max_net = float(await db.get_setting('max_amount', str(config.MAX_AMOUNT)))
@@ -147,7 +148,7 @@ class EnterAmountRubStep(OrderCreationStep):
             amounts = sorted(set(amounts))
         text = (
             f"💰 Покупка {self.data.crypto_type}\n\n"
-            f"Текущий курс: {rate:,.0f} ₽\n\n"
+            f"Курс покупки: {rate:,.0f} ₽\n\n"
             f"Выберите сумму покупки без комиссии. Итог к переводу покажем на следующем шаге."
         )
         await message.edit_text(text, reply_markup=amount_select_keyboard(self.data.crypto_type, amounts))
@@ -200,10 +201,11 @@ class EnterAmountRubStep(OrderCreationStep):
 
 class EnterAmountCryptoStep(OrderCreationStep):
     async def display(self, message: Message, services: Dict[str, Any]):
-        crypto_api = services['crypto_api']
-        rate = await crypto_api.get_btc_price_rub() if self.data.crypto_type == "BTC" else await crypto_api.get_ltc_price_rub()
+        rate = await services['order_service'].get_shop_rate(self.data.crypto_type)
+        if rate is None:
+            raise StepError("Не удалось получить курс. Попробуйте позже.")
         self.data.rate = rate
-        text = f"💰 Покупка {self.data.crypto_type}\n\nТекущий курс: {rate:,.0f} ₽\n\nВведите количество {self.data.crypto_type}, которое хотите получить (например, 0.001):"
+        text = f"💰 Покупка {self.data.crypto_type}\n\nКурс покупки: {rate:,.0f} ₽\n\nВведите количество {self.data.crypto_type}, которое хотите получить (например, 0.001):"
         await message.edit_text(text)
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
@@ -375,6 +377,7 @@ class ConfirmationStep(OrderCreationStep):
         if not calc_result:
             raise StepError("Не удалось рассчитать заявку. Попробуйте позже.")
 
+        self.data.rate = calc_result['rate']
         self.data.gross_amount = calc_result['gross_amount']
         self.data.net_amount = calc_result['net_amount']
         self.data.amount_crypto = calc_result['amount_crypto']

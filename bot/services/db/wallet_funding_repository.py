@@ -1,6 +1,7 @@
 """Подтверждённые закупки и пополнения кошельков."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 
 from .base import BaseRepository, db_retry
 from bot.services.wallet_funding import received_cost_kopecks
@@ -64,6 +65,18 @@ class WalletFundingRepository(BaseRepository):
                 await self.conn.rollback()
                 raise
         return row[0] if row else None
+
+    async def latest_unit_cost_rub(self, coin: str) -> Decimal | None:
+        async with self.lock:
+            cursor = await self.conn.execute(
+                """
+                SELECT credited_cost_kopecks, wallet_credit FROM wallet_fundings
+                WHERE coin = ? AND credited_cost_kopecks > 0
+                ORDER BY id DESC LIMIT 1
+                """, (coin,),
+            )
+            row = await cursor.fetchone()
+        return Decimal(row[0]).scaleb(6) / row[1] if row else None
 
     async def list_recent(self):
         async with self.lock:
