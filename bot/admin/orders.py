@@ -19,6 +19,7 @@ from bot.services.order_service import OrderService
 from bot.services.admin_order_service import AdminOrderService
 from bot.services.coupon_service import coupon_service
 from bot.services.review_notifier import ask_for_review
+from bot.utils.helpers import safe_edit_message
 from bot.services.procurement import READY_STAGE, needs_procurement, publish_procurement_progress
 from bot.keyboards import admin_order_keyboard, manual_pending_keyboard, auto_pending_keyboard, receipt_received_keyboard
 from bot.admin.main import is_admin, notify_admins, send_receipt
@@ -402,7 +403,11 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
     keyboard.button(text="🔙 Назад", callback_data="admin_orders_menu")
     keyboard.adjust(1)
 
-    await callback.message.edit_text(text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    markup = keyboard.as_markup()
+    if callback.message.text is None:
+        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
+    else:
+        await safe_edit_message(callback.message, text, reply_markup=markup, parse_mode="HTML")
     await callback.answer()
 
 @router.callback_query(F.data.regexp(r"^admin_staff_payout_(?:confirm_)?[0-9]+$"))
