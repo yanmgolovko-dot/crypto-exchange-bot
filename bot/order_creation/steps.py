@@ -135,7 +135,11 @@ class SelectCurrencyStep(OrderCreationStep):
 class EnterAmountRubStep(OrderCreationStep):
     async def display(self, message: Message, services: Dict[str, Any]):
         db = services['db']
-        rate = await services['order_service'].get_shop_rate(self.data.crypto_type)
+        order_service = services['order_service']
+        self.data.market_rate = await order_service.get_shop_market_rate(self.data.crypto_type)
+        if self.data.market_rate is None:
+            raise StepError("Не удалось получить курс. Попробуйте позже.")
+        rate = await order_service.get_shop_rate(self.data.crypto_type, self.data.market_rate)
         if rate is None:
             raise StepError("Не удалось получить курс. Попробуйте позже.")
         self.data.rate = rate
@@ -201,7 +205,11 @@ class EnterAmountRubStep(OrderCreationStep):
 
 class EnterAmountCryptoStep(OrderCreationStep):
     async def display(self, message: Message, services: Dict[str, Any]):
-        rate = await services['order_service'].get_shop_rate(self.data.crypto_type)
+        order_service = services['order_service']
+        self.data.market_rate = await order_service.get_shop_market_rate(self.data.crypto_type)
+        if self.data.market_rate is None:
+            raise StepError("Не удалось получить курс. Попробуйте позже.")
+        rate = await order_service.get_shop_rate(self.data.crypto_type, self.data.market_rate)
         if rate is None:
             raise StepError("Не удалось получить курс. Попробуйте позже.")
         self.data.rate = rate
@@ -251,7 +259,7 @@ class PromoOrCouponStep(OrderCreationStep):
         order_amount = await self._get_order_amount()
         quote = await services['order_service'].calculate_order(
             crypto_type=self.data.crypto_type, input_type=self.data.input_type,
-            amount=self.data.amount, rate=self.data.rate,
+            amount=self.data.amount, rate=self.data.market_rate,
         )
         if not quote:
             raise StepError("Не удалось получить расчёт. Попробуйте ещё раз.")
@@ -371,7 +379,7 @@ class ConfirmationStep(OrderCreationStep):
             input_type=self.data.input_type,
             amount=self.data.amount,
             discount_percent=self.data.discount_percent,
-            rate=self.data.rate,
+            rate=self.data.market_rate,
             coupon_data={'discount_type': self.data.coupon_discount_type, 'discount_value': self.data.coupon_discount_value, 'discount_on': self.data.coupon_discount_on} if self.data.coupon_id else None
         )
         if not calc_result:

@@ -29,7 +29,9 @@ async def test_calculate_order_rub():
     assert result is not None
     assert result['net_amount'] == 10000
     assert result['gross_amount'] == 11000
-    assert result['amount_crypto'] == pytest.approx(0.002, rel=1e-3)
+    assert result['amount_crypto'] == pytest.approx(0.00194145, abs=0.000000001)
+    quote_with_displayed_market_rate = await service.calculate_order("BTC", "rub", 10_000, rate=5_000_000)
+    assert quote_with_displayed_market_rate == result
     assert result['fee_percent'] == 10.0
     assert result['fee_amount'] == 1000
 
@@ -55,10 +57,10 @@ async def test_calculate_order_crypto():
     )
 
     assert result is not None
-    assert result['net_amount'] == pytest.approx(500_000, rel=1e-3)  # 0.1 * 5e6 = 500k
-    assert result['gross_amount'] == 512_600
+    assert result['net_amount'] == pytest.approx(515_079.68, abs=0.01)
+    assert result['gross_amount'] == 528_000
     assert result['amount_crypto'] == 0.1
-    assert result['fee_amount'] == pytest.approx(12600, rel=1e-3)
+    assert result['fee_amount'] == pytest.approx(12_920.32, abs=0.01)
 
 @pytest.mark.asyncio
 async def test_latest_funding_sets_quote_floor():

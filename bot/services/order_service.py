@@ -7,6 +7,7 @@ from decimal import Decimal, ROUND_CEILING
 from typing import Optional, Dict, Any
 
 from bot.services.db import Database
+from bot.services.wallet_funding import estimate_restock_rate
 
 logger = logging.getLogger(__name__)
 
@@ -49,17 +50,23 @@ class OrderService:
         except (ValueError, TypeError):
             return default
 
-    async def get_shop_rate(self, crypto_type: str) -> Optional[float]:
+    async def get_shop_market_rate(self, crypto_type: str) -> Optional[float]:
         if crypto_type == "BTC":
-            rate = await self.crypto_api.get_btc_price_rub()
-        elif crypto_type == "LTC":
-            rate = await self.crypto_api.get_ltc_price_rub()
-        else:
+            return await self.crypto_api.get_btc_price_rub()
+        if crypto_type == "LTC":
+            return await self.crypto_api.get_ltc_price_rub()
+        return None
+
+    async def get_shop_rate(self, crypto_type: str, market_rate: Optional[float] = None) -> Optional[float]:
+        if crypto_type not in self.MIN_FEE_USD:
             return None
-        if not rate or not math.isfinite(rate) or rate <= 0:
+        if market_rate is None:
+            market_rate = await self.get_shop_market_rate(crypto_type)
+        if not market_rate or not math.isfinite(market_rate) or market_rate <= 0:
             return None
-        unit_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
-        return max(rate, float(unit_cost or 0))
+        actual_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
+        restock_cost = estimate_restock_rate(crypto_type, market_rate)
+        return float(max(restock_cost, actual_cost or Decimal(0)))
 
     async def calculate_order(
         self,
@@ -75,12 +82,8 @@ class OrderService:
             f"amount={amount}, discount={discount_percent}%, coupon={coupon_data}"
         )
 
+        rate = await self.get_shop_rate(crypto_type, market_rate=rate)
         if rate is None:
-            rate = await self.get_shop_rate(crypto_type)
-        elif math.isfinite(rate) and rate > 0:
-            unit_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
-            rate = max(rate, float(unit_cost or 0))
-        if not rate or not math.isfinite(rate) or rate <= 0:
             logger.error("Не удалось получить курс криптовалюты")
             return None
 

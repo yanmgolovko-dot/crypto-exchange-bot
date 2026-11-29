@@ -19,6 +19,7 @@ class OrderCreationData:
     discount_percent: float = 0.0
     wallet_address: Optional[str] = None
     rate: Optional[float] = None
+    market_rate: Optional[float] = None
     gross_amount: Optional[float] = None
     net_amount: Optional[float] = None
     amount_crypto: Optional[float] = None

@@ -9,6 +9,8 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
+from bot.services.crypto_api import crypto_api
+from bot.services.wallet_funding import estimate_restock_rate
 from bot.services.admin_wallet_service import AdminWalletService
 from bot.admin.main import is_admin
 from bot.admin.states import AdminStates
@@ -16,6 +18,24 @@ from bot.utils.helpers import safe_edit_message, escape_html
 
 logger = logging.getLogger(__name__)
 router = Router()
+
+
+async def _wallet_valuation(balances: dict[str, float]) -> str:
+    rates = await crypto_api.get_all_prices()
+    total = 0.0
+    lines = []
+    for coin in ("BTC", "LTC"):
+        rate = rates.get(coin)
+        if not rate:
+            lines.append(f"{coin}: курс недоступен")
+            continue
+        balance = balances[coin]
+        total += balance * rate
+        restock = balance * float(estimate_restock_rate(coin, rate))
+        lines.append(f"{coin}: по рынку ≈ {balance * rate:,.0f} ₽ · по стоимости типовой закупки ≈ {restock:,.0f} ₽")
+    if all(rates.get(coin) or not balances[coin] for coin in ("BTC", "LTC")):
+        lines.append(f"Всего по рынку ≈ <b>{total:,.0f} ₽</b>")
+    return "\n".join(lines)
 
 
 @router.callback_query(F.data == "admin_wallets_menu")
@@ -38,6 +58,7 @@ async def admin_wallets_menu(callback: CallbackQuery, admin_wallet_service: Admi
         logger.debug(f"Балансы: BTC={btc_balance}, LTC={ltc_balance}")
     except Exception as e:
         logger.error(f"[ADMIN {admin_id}] Ошибка при обновлении балансов: {e}", exc_info=True)
+        balances = {"BTC": 0.0, "LTC": 0.0}
         btc_balance = ltc_balance = 0.0
 
     try:
@@ -66,7 +87,7 @@ async def admin_wallets_menu(callback: CallbackQuery, admin_wallet_service: Admi
         f"<b>Litecoin (LTC):</b>\n"
         f"   Кошельков: {len(ltc_wallets)}\n"
         f"   Баланс: {ltc_balance:.8f} LTC\n\n"
-        f"Выберите действие:"
+        f"{await _wallet_valuation(balances)}"
     )
 
     await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
@@ -478,7 +499,7 @@ async def admin_wallet_refresh(callback: CallbackQuery, admin_wallet_service: Ad
         f"<b>Litecoin (LTC):</b>\n"
         f"   Кошельков: {len(ltc_wallets)}\n"
         f"   Баланс: {balances['LTC']:.8f} LTC\n\n"
-        f"Выберите действие:"
+        f"{await _wallet_valuation(balances)}"
     )
 
     await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")

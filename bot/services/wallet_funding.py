@@ -24,3 +24,17 @@ def received_cost_kopecks(
         raise ValueError("Списания и зачисления не сходятся. Проверьте суммы обоих переводов.")
     cost = Decimal(cost_kopecks) * bybit_debit / bought * kucoin_debit / kucoin_credit
     return int(cost.quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+
+# Typical credited batch sizes and transfer fees observed in the supplied funding history.
+# Values are units of 1e-8 coin, independently of the outbound fee to a customer.
+_RESTOCK = {
+    "BTC": (213_354, 5_700, 339),
+    "LTC": (216_607_853, 10_000, 11_301),
+}
+_TRADE_FEE = Decimal("0.0018")
+
+
+def estimate_restock_rate(coin: str, market_rate_rub: float) -> Decimal:
+    credited, bybit_fee, kucoin_fee = _RESTOCK[coin]
+    gross = Decimal(credited + bybit_fee + kucoin_fee)
+    return Decimal(str(market_rate_rub)) * gross / Decimal(credited) / (1 - _TRADE_FEE)
