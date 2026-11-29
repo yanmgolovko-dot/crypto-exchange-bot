@@ -77,7 +77,7 @@ class HasActiveManagerCallbackFilter(BaseFilter):
             }
             or data.startswith((
                 "buy_", "currency_rub_", "currency_crypto_",
-                "amount_", "custom_amount_", "apply_coupon_",
+                "amount_", "custom_amount_", "apply_coupon_", "shop_buy_",
             ))
         )
 
@@ -99,6 +99,20 @@ async def cancel_order_creation(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await safe_edit_message(callback.message, "❌ Создание заявки отменено.")
     await callback.message.answer("Главное меню:", reply_markup=main_menu_keyboard())
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^cancel_order_[1-9][0-9]*$"))
+async def cancel_existing_order(callback: CallbackQuery, db: Database):
+    order_id = int(callback.data.rsplit("_", 1)[1])
+    order = await db.get_order(order_id)
+    if order is None or order.user_id != callback.from_user.id:
+        await callback.answer("Заявка не найдена.", show_alert=True)
+        return
+    if not await db.orders.update_order_status(order_id, "cancelled", expected_status="pending"):
+        await callback.answer("Заявка уже на проверке или закрыта.", show_alert=True)
+        return
+    await safe_edit_message(callback.message, "Заявка отменена. Если вы уже оплатили, обратитесь в поддержку.")
     await callback.answer()
 
 
@@ -156,7 +170,7 @@ async def process_receipt_document(message: Message, state: FSMContext, bot: Bot
         return
     accepted = await payment_service.save_receipt(order_id, file_path)
     if not accepted:
-        await message.answer(f"ℹ️ Чек по заявке #{display_number} уже был принят.")
+        await message.answer(f"Чек по заявке #{display_number} не принят: заявка уже на проверке или истёк срок. Если вы оплатили, обратитесь в поддержку.")
         await state.clear()
         return
     await message.answer(f"✅ Чек получен! Заявка #{display_number} на проверке.", reply_markup=order_info_keyboard(order_id))
@@ -193,7 +207,8 @@ async def handle_order_message(message: Message, **services):
     try:
         completed = await manager.handle_message(message, services)
         if completed:
-            del user_managers[user_id]
+            if user_managers.get(user_id) is manager:
+                user_managers.pop(user_id, None)
     except OrderCreationError as e:
         await message.answer(f"❌ Ошибка: {e}")
         del user_managers[user_id]
@@ -208,10 +223,16 @@ async def handle_order_callback(callback: CallbackQuery, **services):
     try:
         completed = await manager.handle_callback(callback, services)
         if completed:
-            del user_managers[user_id]
+            if user_managers.get(user_id) is manager:
+                user_managers.pop(user_id, None)
     except OrderCreationError as e:
         await callback.answer(f"❌ Ошибка: {e}", show_alert=True)
         del user_managers[user_id]
+
+
+@router.callback_query(F.data.startswith("shop_buy_"))
+async def stale_shop_quote(callback: CallbackQuery):
+    await callback.answer("Расчёт уже закрыт. Начните покупку заново.", show_alert=True)
 
 
 async def _process_after_promo(target, state: FSMContext, order_service: OrderService, crypto_api: CryptoAPI, db: Database):

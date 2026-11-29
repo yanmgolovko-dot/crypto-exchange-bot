@@ -43,6 +43,7 @@ def _form(coin: str, tariff: dict[str, str]):
     for field, (label, *_) in _FIELDS.items():
         value = tariff[field].replace(".", ",")
         keyboard.button(text=f"{label} · {value} {_unit(coin, field)}", callback_data=f"shop_tariff_edit:{coin}:{field}")
+    keyboard.button(text="Быстрый обмен и срок отправки", callback_data=f"fulfillment:{coin}")
     keyboard.button(text="Назад к тарифам", callback_data="shop_tariffs")
     text = (
         f"<b>Тариф покупки {coin}</b>\n\n"

@@ -177,7 +177,7 @@ async def expire_worker(bot: Bot, expire_service: ExpireService):
                 logger.info(f"Автоотмена: отменено {count} просроченных заявок")
         except Exception as e:
             logger.exception(f"Критическая ошибка в воркере автоотмены: {e}")
-        await asyncio.sleep(15 * 60)
+        await asyncio.sleep(60)
 
 async def on_startup():
     print("🟢 on_startup: начало")

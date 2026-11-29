@@ -188,7 +188,7 @@ class BitcoinServiceBlockCypher:
             return []
 
     async def send_transaction(self, from_privkey_wif: str, to_address: str,
-                               amount_btc: float, fee_sat: int) -> str:
+                               amount_btc: float, fee_sat: int, *, confirmed_only: bool = False) -> str:
         if not BITCOINLIB_AVAILABLE:
             raise Exception("bitcoinlib не установлен")
         logger.info("=== send_transaction Bitcoin BlockCypher START ===")
@@ -200,6 +200,8 @@ class BitcoinServiceBlockCypher:
         logger.info(f"from_address: {from_address}")
 
         utxos = await self.get_utxo(from_address)
+        if confirmed_only:
+            utxos = [utxo for utxo in utxos if utxo["confirmations"] > 0]
         if not utxos:
             raise Exception("Нет UTXO")
 
@@ -370,7 +372,7 @@ class LitecoinServiceBlockCypher(BitcoinServiceBlockCypher):
             return []
 
     async def send_transaction(self, from_privkey_wif: str, to_address: str,
-                               amount_ltc: float, fee_sat: int) -> str:
+                               amount_ltc: float, fee_sat: int, *, confirmed_only: bool = False) -> str:
         if not BITCOINLIB_AVAILABLE:
             raise Exception("bitcoinlib не установлен")
         logger.info("=== send_transaction Litecoin BlockCypher START ===")
@@ -382,6 +384,8 @@ class LitecoinServiceBlockCypher(BitcoinServiceBlockCypher):
         logger.info(f"from_address: {from_address}")
 
         utxos = await self.get_utxo(from_address)
+        if confirmed_only:
+            utxos = [utxo for utxo in utxos if utxo["confirmations"] > 0]
         if not utxos:
             raise Exception("Нет UTXO")
 
@@ -586,10 +590,25 @@ class CryptoWalletManager:
         required = amount + (fee_sat / 1e8)
         return balance >= required, balance
 
+    async def refresh_confirmed_reserve(self, wallet: Wallet) -> bool:
+        if wallet.crypto_type not in {"BTC", "LTC"}:
+            return False
+        if wallet.confirmed_reserve_at:
+            checked = datetime.fromisoformat(wallet.confirmed_reserve_at)
+            if (datetime.utcnow() - checked).total_seconds() < 90:
+                return wallet.confirmed_reserve_units > 0
+        service = self.btc if wallet.crypto_type == "BTC" else self.ltc
+        async with await self._get_wallet_lock(wallet.id):
+            utxos = await service.get_utxo(wallet.address)
+            units = sum(utxo["satoshis"] for utxo in utxos if utxo["confirmations"] > 0)
+            await db.wallets.cache_confirmed_reserve(wallet.id, units)
+        return units > 0
+
     async def send_transaction_real(self, order_id: int, crypto_type: str,
                                     to_address: str, amount: float,
                                     wallet: Optional[Wallet] = None,
-                                    fee_sat: Optional[int] = None) -> Dict:
+                                    fee_sat: Optional[int] = None,
+                                    confirmed_only: bool = False) -> Dict:
         logger.info(f"Запуск отправки криптовалюты по заявке #{order_id}, сумма {amount} {crypto_type}")
         if wallet is None:
             wallet = await db.get_wallet(crypto_type=crypto_type)
@@ -606,9 +625,9 @@ class CryptoWalletManager:
             if fee_sat is None:
                 fee_sat = await self.get_fixed_fee_sat(crypto_type)
             if crypto_type == 'BTC':
-                txid = await self.btc.send_transaction(private_key_wif, to_address, amount, fee_sat)
+                txid = await self.btc.send_transaction(private_key_wif, to_address, amount, fee_sat, confirmed_only=confirmed_only)
             elif crypto_type == 'LTC':
-                txid = await self.ltc.send_transaction(private_key_wif, to_address, amount, fee_sat)
+                txid = await self.ltc.send_transaction(private_key_wif, to_address, amount, fee_sat, confirmed_only=confirmed_only)
             else:
                 return {'success': False, 'error': f'Unsupported crypto type: {crypto_type}'}
             logger.info(f"Транзакция отправлена, txid: {txid}")

@@ -499,6 +499,26 @@ def init_db_sync():
         logger.info("Колонка network_fee_crypto добавлена в exchange_orders")
     except sqlite3.OperationalError:
         logger.debug("Колонка network_fee_crypto уже существует")
+    wallet_columns = {column[1] for column in c.execute("PRAGMA table_info(exchange_wallets)")}
+    if "confirmed_reserve_units" not in wallet_columns:
+        c.execute("ALTER TABLE exchange_wallets ADD COLUMN confirmed_reserve_units INTEGER NOT NULL DEFAULT 0")
+    if "confirmed_reserve_at" not in wallet_columns:
+        c.execute("ALTER TABLE exchange_wallets ADD COLUMN confirmed_reserve_at TEXT")
+
+    order_columns = {column[1] for column in c.execute("PRAGMA table_info(exchange_orders)")}
+    for name, definition in (
+        ("fulfillment_mode", "TEXT NOT NULL DEFAULT 'standard'"),
+        ("reserve_wallet_id", "INTEGER"),
+        ("reserve_units", "INTEGER NOT NULL DEFAULT 0"),
+        ("reserve_until", "TEXT"),
+        ("speed_surcharge_rub", "INTEGER NOT NULL DEFAULT 0"),
+        ("payout_wallet_id", "INTEGER"),
+    ):
+        if name not in order_columns:
+            c.execute(f"ALTER TABLE exchange_orders ADD COLUMN {name} {definition}")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_orders_reserve_wallet ON exchange_orders(reserve_wallet_id, status)")
+    c.execute("CREATE INDEX IF NOT EXISTS idx_orders_payout_wallet ON exchange_orders(payout_wallet_id, status)")
+
     try:
         c.execute("ALTER TABLE reviews ADD COLUMN fake_exchanges INTEGER")
     except sqlite3.OperationalError: pass

@@ -58,7 +58,10 @@ class ExpireService:
             cursor = await uow._connection.conn.execute(
                 """
                 SELECT id FROM exchange_orders
-                WHERE status = 'pending' AND created_at < ?
+                WHERE status = 'pending' AND (
+                    (reserve_until IS NOT NULL AND reserve_until <= CURRENT_TIMESTAMP)
+                    OR (reserve_until IS NULL AND created_at < ?)
+                )
                 """,
                 (cutoff_str,),
             )
@@ -112,8 +115,8 @@ class ExpireService:
                 await bot.send_message(
                     order.user_id,
                     f"⏱ <b>Заявка #{display_number} отменена</b>\n\n"
-                    f"Срок оплаты истёк ({ttl_hours} ч).\n"
-                    f"Если вы всё ещё хотите совершить обмен — создайте новую заявку.",
+                    "Срок оплаты истёк. Если вы уже перевели деньги, обратитесь в поддержку. "
+                    "Если оплаты не было, можно создать новую заявку.",
                     parse_mode="HTML",
                 )
             except Exception as e:

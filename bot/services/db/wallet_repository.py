@@ -29,6 +29,8 @@ class Wallet:
     last_balance_check: Optional[str]
     total_sent: float
     total_received: float
+    confirmed_reserve_units: int = 0
+    confirmed_reserve_at: Optional[str] = None
 
 
 @dataclass
@@ -151,6 +153,16 @@ class WalletRepository(BaseRepository):
             return wallets
 
     @db_retry()
+    async def cache_confirmed_reserve(self, wallet_id: int, units: int) -> None:
+        async with self.lock:
+            await self.conn.execute(
+                "UPDATE exchange_wallets SET confirmed_reserve_units = ?, "
+                "confirmed_reserve_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (units, wallet_id),
+            )
+            await self.conn.commit()
+
+    @db_retry()
     async def update_wallet_balance(self, wallet_id: int, balance: float, pending_balance: float) -> bool:
         """
         Обновляет баланс кошелька и время последней проверки.
@@ -173,13 +185,18 @@ class WalletRepository(BaseRepository):
         """
         logger.info(f"Деактивация кошелька #{wallet_id}")
         async with self.lock:
-            await self.conn.execute(
-                "UPDATE exchange_wallets SET is_active = 0 WHERE id = ?",
+            cursor = await self.conn.execute(
+                """UPDATE exchange_wallets SET is_active = 0 WHERE id = ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM exchange_orders
+                    WHERE (reserve_wallet_id = exchange_wallets.id AND status IN ('pending','paid','processing'))
+                       OR (payout_wallet_id = exchange_wallets.id AND status = 'processing')
+                )""",
                 (wallet_id,)
             )
             await self.conn.commit()
             logger.info(f"Кошелёк #{wallet_id} деактивирован")
-            return True
+            return cursor.rowcount > 0
 
     @db_retry()
     async def hard_delete_wallet(self, wallet_id: int) -> bool:
@@ -188,10 +205,15 @@ class WalletRepository(BaseRepository):
         """
         logger.warning(f"Полное удаление кошелька #{wallet_id}")
         async with self.lock:
-            await self.conn.execute("DELETE FROM exchange_wallets WHERE id = ?", (wallet_id,))
+            cursor = await self.conn.execute("""DELETE FROM exchange_wallets WHERE id = ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM exchange_orders
+                    WHERE (reserve_wallet_id = exchange_wallets.id AND status IN ('pending','paid','processing'))
+                       OR (payout_wallet_id = exchange_wallets.id AND status = 'processing')
+                )""", (wallet_id,))
             await self.conn.commit()
             logger.info(f"Кошелёк #{wallet_id} полностью удалён")
-            return True
+            return cursor.rowcount > 0
 
     @db_retry()
     async def delete_wallet(self, wallet_id: int) -> bool:

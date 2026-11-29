@@ -10,6 +10,7 @@ from .marketing import router as marketing_router
 from .fake import router as fake_router
 from .settings import router as settings_router
 from .shop_tariffs import router as shop_tariffs_router
+from .fulfillment import router as fulfillment_router
 from .diagnostic import router as diagnostic_router
 from .tickets import router as tickets_router
 from .broadcast import router as broadcast_router
@@ -31,6 +32,7 @@ router.include_router(marketing_router)
 router.include_router(fake_router)
 router.include_router(settings_router)
 router.include_router(shop_tariffs_router)
+router.include_router(fulfillment_router)
 router.include_router(diagnostic_router)
 router.include_router(tickets_router)
 router.include_router(broadcast_router)

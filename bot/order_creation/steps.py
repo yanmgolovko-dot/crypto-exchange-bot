@@ -3,7 +3,10 @@
 Модуль содержит классы, реализующие каждый шаг процесса создания заявки.
 """
 
+import asyncio
 import logging
+from secrets import token_hex
+from time import monotonic
 from datetime import datetime
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any
@@ -18,7 +21,6 @@ from bot.keyboards import (
     crypto_select_keyboard,
     currency_choice_keyboard,
     amount_select_keyboard,
-    confirm_order_keyboard,
     cancel_creation_keyboard,
     receipt_keyboard,
     order_info_keyboard,
@@ -30,6 +32,8 @@ from bot.keyboards import (
     coupons_selection_keyboard
 )
 from bot.config.settings import config
+from bot.services.fulfillment import fulfillment_settings
+from bot.services.db.order_repository import ReserveUnavailable
 from bot.admin.main import notify_admins
 import html
 
@@ -372,8 +376,15 @@ class EnterWalletStep(OrderCreationStep):
 
 
 class ConfirmationStep(OrderCreationStep):
+    def __init__(self, data: OrderCreationData, state: FSMContext):
+        super().__init__(data, state)
+        self._confirmation_lock = asyncio.Lock()
+
     async def display(self, message: Message, services: Dict[str, Any]):
         order_service = services['order_service']
+        self.data.market_rate = await order_service.get_shop_market_rate(self.data.crypto_type)
+        if self.data.market_rate is None:
+            raise StepError("Не удалось обновить курс. Попробуйте позже.")
         calc_result = await order_service.calculate_order(
             crypto_type=self.data.crypto_type,
             input_type=self.data.input_type,
@@ -409,10 +420,62 @@ class ConfirmationStep(OrderCreationStep):
         if calc_result['markup_floor_applied'] and (self.data.discount_percent or self.data.coupon_code):
             text += f"Минимальная надценка за покупку — {calc_result['minimum_markup_rub']:,.2f} ₽.\n"
 
-        await message.answer(text, reply_markup=confirm_order_keyboard(0), parse_mode="HTML")
+        db = services['db']
+        self._offer = await fulfillment_settings(db.settings, self.data.crypto_type)
+        self._quote_token = token_hex(5)
+        self._quote_until = monotonic() + 300
+        self._express_available = False
+        instant_details = await db.get_payment_mode() == "auto" or await db.get_manual_payment_source() == "auto"
+        if self._offer["enabled"] and instant_details:
+            has_fresh_balance = False
+            for wallet in await db.get_all_wallets(crypto_type=self.data.crypto_type):
+                has_fresh_balance |= await services["wallet_manager"].refresh_confirmed_reserve(wallet)
+            reserve_units = round(self.data.amount_crypto * 100_000_000) + calc_result["network_fee_sat"]
+            self._express_available = has_fresh_balance and await db.orders.has_express_reserve(
+                self.data.crypto_type, reserve_units, self._offer["minimum_left"],
+            )
+
+        keyboard = InlineKeyboardBuilder()
+        if self._express_available:
+            fast_price = self.data.gross_amount + self._offer["surcharge"]
+            text += (
+                f"\n<b>Из резерва</b> · {fast_price:,.0f} ₽ "
+                f"(доплата {self._offer['surcharge']:,} ₽)\n"
+                f"Ориентир отправки: {self._offer['express_minutes']} мин после проверки оплаты.\n"
+                f"На оплату и чек: {self._offer['reserve_minutes']} мин после получения заявки.\n"
+            )
+            keyboard.button(text=f"⚡ Из резерва · {fast_price:,.0f} ₽", callback_data=f"shop_buy_fast_{self._quote_token}")
+        elif self._offer["enabled"]:
+            text += "\nБыстрый обмен на эту сумму сейчас недоступен.\n"
+        keyboard.button(text=f"Под закупку · {self.data.gross_amount:,.0f} ₽", callback_data=f"shop_buy_standard_{self._quote_token}")
+        keyboard.button(text="Отмена", callback_data="cancel_order_creation")
+        text += f"\nПод закупку: ориентир {self._offer['standard_minutes']} мин после проверки оплаты.\n"
+        text += "\nРасчёт действует 5 минут."
+        await message.answer(text, reply_markup=keyboard.adjust(1).as_markup(), parse_mode="HTML")
 
     async def process_callback(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
-        if callback.data.startswith("confirm_order_"):
+        async with self._confirmation_lock:
+            return await self._confirm(callback, services)
+
+    async def _confirm(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
+        if callback.data.startswith("shop_buy_"):
+            if not hasattr(self, "_quote_token") or callback.data.rsplit("_", 1)[-1] != self._quote_token:
+                await callback.answer("Откройте актуальный расчёт покупки.", show_alert=True)
+                return False
+            if monotonic() >= self._quote_until:
+                await callback.answer("Расчёт устарел. Показываю новую цену.", show_alert=True)
+                await self.display(callback.message, services)
+                return False
+            express = callback.data == f"shop_buy_fast_{self._quote_token}"
+            db = services["db"]
+            instant_details = await db.get_payment_mode() == "auto" or await db.get_manual_payment_source() == "auto"
+            if express and (
+                not instant_details or not self._express_available
+                or not (await fulfillment_settings(services["db"].settings, self.data.crypto_type))["enabled"]
+            ):
+                await callback.answer("Быстрый вариант недоступен. Выберите другой способ.", show_alert=True)
+                await self.display(callback.message, services)
+                return False
             if self.data.order_id:
                 await callback.answer("Заявка уже создана.", show_alert=True)
                 return True
@@ -425,29 +488,40 @@ class ConfirmationStep(OrderCreationStep):
                     await callback.answer("Ошибка регистрации пользователя.", show_alert=True)
                     return True
 
-            order_id = await services['order_service'].create_order(
-                user_id=self.data.user_id,
-                username=self.data.username,
-                crypto_type=self.data.crypto_type,
-                amount_rub=self.data.gross_amount,
-                amount_crypto=self.data.amount_crypto,
-                rate=self.data.rate,
-                fee_percent=self.data.fee_percent,
-                crypto_address=self.data.wallet_address,
-                promo_code=self.data.promo_code,
-                discount_percent=self.data.discount_percent,
-                coupon_id=self.data.coupon_id,
-                commission_rub=self.data.commission_rub,
-                network_fee_rub=self.data.network_fee_rub,
-                network_fee_crypto=self.data.network_fee_crypto
-            )
+            surcharge = self._offer["surcharge"] if express else 0
+            try:
+                order_id = await services['order_service'].create_order(
+                    user_id=self.data.user_id,
+                    username=self.data.username,
+                    crypto_type=self.data.crypto_type,
+                    amount_rub=self.data.gross_amount + surcharge,
+                    amount_crypto=self.data.amount_crypto,
+                    rate=self.data.rate,
+                    fee_percent=self.data.fee_percent,
+                    crypto_address=self.data.wallet_address,
+                    promo_code=self.data.promo_code,
+                    discount_percent=self.data.discount_percent,
+                    coupon_id=self.data.coupon_id,
+                    commission_rub=self.data.commission_rub + surcharge,
+                    network_fee_rub=self.data.network_fee_rub,
+                    network_fee_crypto=self.data.network_fee_crypto,
+                    speed_surcharge_rub=surcharge,
+                    reserve_minutes=self._offer["reserve_minutes"] if express else 0,
+                    minimum_reserve_units=self._offer["minimum_left"] if express else 0,
+                )
+            except ReserveUnavailable:
+                await callback.answer("Резерв закончился. Выберите доступный вариант.", show_alert=True)
+                await self.display(callback.message, services)
+                return False
+            self.data.gross_amount += surcharge
+            self.data.commission_rub += surcharge
             db = services['db']
             order = await db.get_order(order_id)
             self.data.public_order_number = order.public_order_number if order and order.public_order_number else order_id
             self.data.order_id = order_id
             if self.data.coupon_id:
                 await db.coupons.use_coupon(self.data.coupon_id, self.data.user_id, order_id)
-            await self._send_payment_info(callback, services)
+            await self._send_payment_info(callback, services, express)
             await callback.answer()
             return True
         elif callback.data.startswith("cancel_order_"):
@@ -462,7 +536,7 @@ class ConfirmationStep(OrderCreationStep):
     async def get_next_step(self) -> Optional[OrderCreationStep]:
         return None
 
-    async def _send_payment_info(self, callback: CallbackQuery, services: Dict[str, Any]):
+    async def _send_payment_info(self, callback: CallbackQuery, services: Dict[str, Any], express: bool):
         bot = services['bot']
         db = services['db']
         payment_service = services['payment_service']
@@ -471,8 +545,17 @@ class ConfirmationStep(OrderCreationStep):
         payment_source = await db.get_manual_payment_source()
         payment_info = await payment_service.get_bank_details_for_order(payment_mode, payment_source)
 
-        if not payment_info['success']:
-            await callback.message.answer(f"❌ {payment_info['error']}")
+        fulfillment_note = (
+            f"⚡ Из резерва. Оплатите и отправьте чек в течение {self._offer['reserve_minutes']} мин. "
+            "После истечения срока свяжитесь с поддержкой перед оплатой.\n"
+            f"Ориентир отправки после проверки оплаты: {self._offer['express_minutes']} мин."
+            if express else
+            f"Под закупку. Ориентир отправки после проверки оплаты: {self._offer['standard_minutes']} мин."
+        )
+
+        if not payment_info['success'] or (express and not payment_info['auto']):
+            await db.orders.update_order_status(self.data.order_id, "cancelled", expected_status="pending")
+            await callback.message.answer(f"❌ {payment_info.get('error', 'Реквизиты для быстрого обмена недоступны.')}")
             return
 
         display_order_number = self.data.public_order_number or self.data.order_id
@@ -490,7 +573,7 @@ class ConfirmationStep(OrderCreationStep):
                 f"💵 <b>Вы получите:</b> {self.data.amount_crypto:.8f} {self.data.crypto_type} "
                 f"(эквивалент {self.data.net_amount:,.0f} ₽)\n\n"
                 f"⚠️ <b>Важно!</b> После оплаты нажмите кнопку «Прикрепить чек» и отправьте PDF-файл с чеком.\n\n"
-                f"⏱ Заявка будет обработана в течение 5-15 минут."
+                + fulfillment_note
             )
             await callback.message.answer(text, reply_markup=receipt_keyboard(self.data.order_id), parse_mode="HTML")
 
@@ -506,6 +589,8 @@ class ConfirmationStep(OrderCreationStep):
                 f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
             )
             if self.data.promo_code: admin_text += f"\nПромокод: {self.data.promo_code} (-{self.data.discount_percent}%)"
+            if express:
+                admin_text += "\n⚡ Быстрый обмен из резерва"
             await notify_admins(bot, admin_text, reply_markup=auto_pending_keyboard(self.data.order_id))
 
         else:
@@ -515,6 +600,7 @@ class ConfirmationStep(OrderCreationStep):
                 f"💰 <b>Сумма к переводу:</b> {self.data.gross_amount:,.0f} ₽\n"
                 f"💵 <b>Вы получите:</b> {self.data.amount_crypto:.8f} {self.data.crypto_type} "
                 f"(эквивалент {self.data.net_amount:,.0f} ₽)\n\n"
+                + fulfillment_note
             )
             await callback.message.answer(text, reply_markup=order_info_keyboard(self.data.order_id), parse_mode="HTML")
 

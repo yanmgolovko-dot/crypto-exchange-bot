@@ -63,6 +63,10 @@ class PaymentService:
             f"Проверьте оплату и подтвердите заявку."
         )
 
+        order = await self.db.get_order(order_id)
+        if order and order.fulfillment_mode == "express":
+            caption += "\n⚡ Быстрый обмен из резерва"
+
         for admin_id in config.ADMIN_IDS:
             for attempt in range(3):  # до 3 попыток при ошибке
                 try:

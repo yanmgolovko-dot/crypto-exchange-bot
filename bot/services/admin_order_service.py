@@ -117,22 +117,8 @@ class AdminOrderService:
             logger.warning(f"[ADMIN {admin_id}] Заявка #{order_id} имеет статус {order.status}, требуется paid")
             return {'success': False, 'error': f'Заявка не в статусе "оплачена". Текущий статус: {order.status}'}
 
-        async with self.db.uow() as uow:
-            cursor = await uow._connection.conn.execute(
-                """
-                UPDATE exchange_orders
-                SET status = 'processing'
-                WHERE id = ? AND status = 'paid'
-                RETURNING id
-                """,
-                (order_id,)
-            )
-            row = await cursor.fetchone()
-            if not row:
-                await uow.rollback()
-                logger.warning(f"[ADMIN {admin_id}] Заявка #{order_id} уже обрабатывается")
-                return {'success': False, 'error': 'Заявка уже обрабатывается или была изменена'}
-            await uow.commit()
+        if not await self.db.orders.update_order_status(order_id, 'processing', expected_status='paid'):
+            return {'success': False, 'error': 'Заявка уже обрабатывается или была изменена'}
 
         logger.debug(f"[ADMIN {admin_id}] Заявка #{order_id} заблокирована (статус processing)")
 
@@ -150,13 +136,16 @@ class AdminOrderService:
         logger.debug(f"Необходимая сумма с учётом комиссии ({fee_estimate} {order.crypto_type}): {required_amount} {order.crypto_type}")
 
         selected_wallet = None
+        units = round(order.amount_crypto * 100_000_000) + fee_sat
         for wallet in wallets:
-            balance_result = await self.wallet_manager.update_balance(wallet.id)
+            if order.reserve_wallet_id is not None and wallet.id != order.reserve_wallet_id:
+                continue
+            balance_result = await self.wallet_manager.update_balance(wallet.id, force=True)
             if not balance_result['success']:
                 logger.warning(f"Не удалось обновить баланс кошелька {wallet.id}: {balance_result.get('error')}")
                 continue
             balance = balance_result['balance']
-            if balance >= required_amount:
+            if balance >= required_amount and await self.db.orders.claim_payout_wallet(order_id, wallet.id, units):
                 selected_wallet = wallet
                 logger.info(f"Выбран кошелёк {wallet.address} с балансом {balance} {order.crypto_type}")
                 break
@@ -176,6 +165,7 @@ class AdminOrderService:
             amount=order.amount_crypto,
             wallet=selected_wallet,
             fee_sat=fee_sat,
+            confirmed_only=order.fulfillment_mode == 'express',
         )
         if not tx_result['success']:
             logger.error("Не удалось подтвердить отправку по заявке #%s: %s", order_id, tx_result.get('error'))

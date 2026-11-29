@@ -76,6 +76,10 @@ async def order_details(callback: CallbackQuery):
         f"Отдаёте  <b>{debit}</b>",
         f"Получаете  <b>{credit}</b>",
     ]
+    if order.fulfillment_mode == "express":
+        lines.append("Исполнение  Из резерва")
+        if order.status == "pending" and order.reserve_until:
+            lines.append(f"Оплата и чек до {order.reserve_until} UTC")
     if order.created_at:
         lines.append(f"Создана  {escape_html(order.created_at[:16].replace('T', ' '))} UTC")
     if validate_tx_hash(order.crypto_type, order.tx_hash)[0]:

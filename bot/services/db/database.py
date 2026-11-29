@@ -159,6 +159,12 @@ class Database:
     async def clear_all_orders(self) -> bool:
         await self._backup_db()
         async with self._connection.lock:
+            active = await self._connection.conn.execute(
+                "SELECT 1 FROM exchange_orders WHERE status IN ('pending', 'paid', 'processing') "
+                "AND (reserve_wallet_id IS NOT NULL OR payout_wallet_id IS NOT NULL) LIMIT 1"
+            )
+            if await active.fetchone():
+                return False
             await self._connection.conn.execute("UPDATE financial_records SET order_id = NULL WHERE order_id IS NOT NULL")
             await self._connection.conn.execute("DELETE FROM crypto_transactions")
             await self._connection.conn.execute("DELETE FROM promo_usage WHERE order_id IS NOT NULL")

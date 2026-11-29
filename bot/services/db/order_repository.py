@@ -46,6 +46,26 @@ class Order:
     network_fee_rub: float = 0.0
     network_fee_crypto: float = 0.0
 
+    fulfillment_mode: str = "standard"
+    reserve_wallet_id: Optional[int] = None
+    reserve_units: int = 0
+    reserve_until: Optional[str] = None
+    speed_surcharge_rub: int = 0
+    payout_wallet_id: Optional[int] = None
+
+
+class ReserveUnavailable(ValueError):
+    pass
+
+
+_FREE_BALANCE = """
+CAST(ROUND(w.balance * 100000000) AS INTEGER) - COALESCE((
+    SELECT SUM(o.reserve_units) FROM exchange_orders AS o
+    WHERE o.reserve_wallet_id = w.id AND o.id != ?
+      AND o.status IN ('pending', 'paid', 'processing')
+), 0)
+"""
+
 
 _TX_HASH_ALLOWED_STATUSES = {"processing", "pending"}
 
@@ -54,6 +74,53 @@ class OrderRepository(BaseRepository):
     """
     Репозиторий для работы с таблицей exchange_orders.
     """
+
+    async def _reserve_candidate(self, coin: str, units: int, minimum_left: int) -> Optional[int]:
+        cursor = await self.conn.execute(
+            f"""
+            SELECT w.id FROM exchange_wallets AS w
+            WHERE w.crypto_type = ? AND w.is_active = 1
+              AND w.confirmed_reserve_at >= DATETIME('now', '-2 minutes')
+              AND w.confirmed_reserve_units >= ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM exchange_orders AS o
+                  WHERE (o.payout_wallet_id = w.id AND o.status = 'processing')
+                     OR (o.reserve_wallet_id = w.id AND o.status IN ('pending', 'paid', 'processing'))
+              )
+            ORDER BY w.is_default DESC, w.id LIMIT 1
+            """, (coin, units + minimum_left),
+        )
+        row = await cursor.fetchone()
+        return row[0] if row else None
+
+    async def has_express_reserve(self, coin: str, units: int, minimum_left: int) -> bool:
+        async with self.lock:
+            return await self._reserve_candidate(coin, units, minimum_left) is not None
+
+    @db_retry()
+    async def claim_payout_wallet(self, order_id: int, wallet_id: int, units: int) -> bool:
+        async with self.lock:
+            cursor = await self.conn.execute(
+                f"""
+                UPDATE exchange_orders SET payout_wallet_id = ?
+                WHERE id = ? AND status = 'processing' AND payout_wallet_id IS NULL
+                  AND (reserve_wallet_id IS NULL OR reserve_wallet_id = ?)
+                  AND EXISTS (
+                      SELECT 1 FROM exchange_wallets AS w WHERE w.id = ?
+                        AND w.is_active = 1 AND w.crypto_type = exchange_orders.crypto_type
+                        AND w.last_balance_check >= DATETIME('now', '-2 minutes')
+                        AND ({_FREE_BALANCE}) >= ?
+                        AND NOT EXISTS (
+                            SELECT 1 FROM exchange_orders AS o
+                            WHERE (o.payout_wallet_id = w.id AND o.status = 'processing')
+                               OR (o.id != exchange_orders.id AND o.reserve_wallet_id = w.id
+                                   AND o.status IN ('pending', 'paid', 'processing'))
+                        )
+                  )
+                """, (wallet_id, order_id, wallet_id, wallet_id, order_id, units),
+            )
+            await self.conn.commit()
+            return cursor.rowcount == 1
 
     @db_retry()
     async def create_order(self, user_id: int, username: str, crypto_type: str,
@@ -66,7 +133,10 @@ class OrderRepository(BaseRepository):
                            user_payment_details: Optional[str] = None,
                            commission_rub: float = 0,
                            network_fee_rub: float = 0,
-                           network_fee_crypto: float = 0) -> int:
+                           network_fee_crypto: float = 0,
+                           speed_surcharge_rub: int = 0,
+                           reserve_minutes: int = 0,
+                           minimum_reserve_units: int = 0) -> int:
         """
         Создаёт новую заявку со статусом 'pending' и присваивает публичный номер из счётчика.
         """
@@ -80,43 +150,62 @@ class OrderRepository(BaseRepository):
             coupon_id = None
 
         async with self.lock:
-            cursor = await self.conn.execute(
-                "SELECT value FROM system_settings WHERE key = 'next_order_number'"
-            )
-            row = await cursor.fetchone()
-            if row:
-                public_number = int(row[0])
-                logger.info(f"Текущий счётчик next_order_number = {public_number}")
-                await self.conn.execute(
-                    "UPDATE system_settings SET value = ? WHERE key = 'next_order_number'",
-                    (str(public_number + 1),)
+            await self.conn.execute("BEGIN IMMEDIATE")
+            try:
+                wallet_id = deadline = None
+                reserve_units = 0
+                if reserve_minutes:
+                    if order_type != "shop" or not 1 <= reserve_minutes <= 120:
+                        raise ValueError("Недопустимые параметры резерва")
+                    reserve_units = round(amount_crypto * 100_000_000) + round(network_fee_crypto * 100_000_000)
+                    wallet_id = await self._reserve_candidate(crypto_type, reserve_units, minimum_reserve_units)
+                    if wallet_id is None:
+                        raise ReserveUnavailable("Быстрый вариант больше недоступен.")
+                    cursor = await self.conn.execute("SELECT DATETIME('now', ?)", (f"+{reserve_minutes} minutes",))
+                    deadline = (await cursor.fetchone())[0]
+                cursor = await self.conn.execute(
+                    "SELECT value FROM system_settings WHERE key = 'next_order_number'"
                 )
-                logger.info(f"Счётчик увеличен до {public_number + 1}")
-            else:
-                public_number = 1
-                await self.conn.execute(
-                    "INSERT INTO system_settings (key, value) VALUES ('next_order_number', ?)",
-                    (str(public_number + 1),)
-                )
-                logger.info(f"Счётчик отсутствовал, создан со значением {public_number + 1}")
+                row = await cursor.fetchone()
+                if row:
+                    public_number = int(row[0])
+                    logger.info(f"Текущий счётчик next_order_number = {public_number}")
+                    await self.conn.execute(
+                        "UPDATE system_settings SET value = ? WHERE key = 'next_order_number'",
+                        (str(public_number + 1),)
+                    )
+                    logger.info(f"Счётчик увеличен до {public_number + 1}")
+                else:
+                    public_number = 1
+                    await self.conn.execute(
+                        "INSERT INTO system_settings (key, value) VALUES ('next_order_number', ?)",
+                        (str(public_number + 1),)
+                    )
+                    logger.info(f"Счётчик отсутствовал, создан со значением {public_number + 1}")
 
-            cursor = await self.conn.execute("""
-                INSERT INTO exchange_orders 
-                (user_id, username, crypto_type, amount_rub, amount_crypto, rate, 
-                 fee_percent, crypto_address, status, promo_code, discount_percent, 
-                 reminder_count, coupon_id, public_order_number, order_type, network,
-                 user_payment_details, commission_rub, network_fee_rub, network_fee_crypto)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
-                RETURNING id
-            """, (user_id, username, crypto_type, amount_rub, amount_crypto, 
-                  rate, fee_percent, crypto_address, promo_code, discount_percent, 
-                  coupon_id, public_number, order_type, network, user_payment_details,
-                  commission_rub, network_fee_rub, network_fee_crypto))
-            row = await cursor.fetchone()
-            order_id = row[0]
-            await self.conn.commit()
-            logger.info(f"Заявка #{order_id} создана в БД, публичный номер: {public_number}, тип: {order_type}")
-            return order_id
+                cursor = await self.conn.execute("""
+                    INSERT INTO exchange_orders
+                    (user_id, username, crypto_type, amount_rub, amount_crypto, rate,
+                     fee_percent, crypto_address, status, promo_code, discount_percent,
+                     reminder_count, coupon_id, public_order_number, order_type, network,
+                     user_payment_details, commission_rub, network_fee_rub, network_fee_crypto,
+                     fulfillment_mode, reserve_wallet_id, reserve_units, reserve_until, speed_surcharge_rub)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    RETURNING id
+                """, (user_id, username, crypto_type, amount_rub, amount_crypto,
+                      rate, fee_percent, crypto_address, promo_code, discount_percent,
+                      coupon_id, public_number, order_type, network, user_payment_details,
+                      commission_rub, network_fee_rub, network_fee_crypto,
+                      'express' if reserve_minutes else 'standard', wallet_id, reserve_units,
+                      deadline, speed_surcharge_rub))
+                row = await cursor.fetchone()
+                order_id = row[0]
+                await self.conn.commit()
+                logger.info(f"Заявка #{order_id} создана в БД, публичный номер: {public_number}, тип: {order_type}")
+                return order_id
+            except BaseException:
+                await self.conn.rollback()
+                raise
 
     @db_retry()
     async def get_order(self, order_id: int) -> Optional[Order]:
@@ -212,6 +301,17 @@ class OrderRepository(BaseRepository):
                     await self.conn.rollback()
                     return False
 
+                # Re-read the claim for automatic payouts and debit the cache in the same transaction.
+                payout = await self.conn.execute(
+                    "SELECT payout_wallet_id FROM exchange_orders WHERE id = ?", (order.id,),
+                )
+                wallet_id = (await payout.fetchone())[0]
+                if wallet_id is not None:
+                    await self.conn.execute(
+                        "UPDATE exchange_wallets SET balance = MAX(0, balance - ?), confirmed_reserve_at = NULL WHERE id = ?",
+                        (order.amount_crypto + (order.network_fee_crypto or 0), wallet_id),
+                    )
+
                 records = (
                     ('income', 'exchange_fee', order.commission_rub, 'Маржа обменника'),
                     ('expense', 'network_fee_expense', order.network_fee_rub, 'Сетевая комиссия'),
@@ -286,6 +386,7 @@ class OrderRepository(BaseRepository):
                 SET bank_receipt = ?, status = 'paid', paid_at = CURRENT_TIMESTAMP,
                     admin_comment = NULL
                 WHERE id = ? AND status = 'pending'
+                  AND (reserve_until IS NULL OR reserve_until >= CURRENT_TIMESTAMP)
                 """,
                 (receipt_path, order_id),
             )

@@ -173,7 +173,10 @@ class OrderService:
         user_payment_details: Optional[str] = None,
         commission_rub: float = 0,
         network_fee_rub: float = 0,
-        network_fee_crypto: float = 0
+        network_fee_crypto: float = 0,
+        speed_surcharge_rub: int = 0,
+        reserve_minutes: int = 0,
+        minimum_reserve_units: int = 0,
     ) -> int:
         logger.info(
             f"Создание заявки ({order_type}) для пользователя {user_id}, "
@@ -201,7 +204,10 @@ class OrderService:
                 user_payment_details=user_payment_details,
                 commission_rub=commission_rub,
                 network_fee_rub=network_fee_rub,
-                network_fee_crypto=network_fee_crypto
+                network_fee_crypto=network_fee_crypto,
+                speed_surcharge_rub=speed_surcharge_rub,
+                reserve_minutes=reserve_minutes,
+                minimum_reserve_units=minimum_reserve_units,
             )
             logger.info(f"Заявка #{order_id} создана в БД")
             if promo_code:

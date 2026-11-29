@@ -304,7 +304,9 @@ async def admin_orders_clear_execute(callback: CallbackQuery):
         await callback.answer("⛔ Нет доступа", show_alert=True)
         return
 
-    await db.clear_all_orders()
+    if not await db.clear_all_orders():
+        await callback.answer("Есть заявка с активным резервом или выплатой.", show_alert=True)
+        return
     await callback.answer("✅ Все заявки удалены", show_alert=True)
     await admin_orders_menu(callback)
 
@@ -361,6 +363,10 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
                 f"\nПо последнему пополнению: затраты с сетью ≈ {cost:,.2f} ₽\n"
                 f"Остаток до прочих расходов ≈ {order.amount_rub - cost:,.2f} ₽\n"
             )
+
+    if order.fulfillment_mode == "express":
+        text += f"\n⚡ Из резерва · кошелёк #{order.reserve_wallet_id}\n"
+        text += f"Доплата за скорость: {order.speed_surcharge_rub:,} ₽\n"
 
     payout = await db.finance.get_staff_payout(order_id)
     if payout:
@@ -690,7 +696,7 @@ async def admin_approve_order(
     # ---- КОНЕЦ ЛОГИКИ P2P SELL ----
 
     payment_mode = await db.get_payment_mode()
-    auto_send = (payment_mode == 'auto') or (order.crypto_type == 'LTC' and order.order_type != 'p2p_sell')
+    auto_send = (order.fulfillment_mode == 'express') or (payment_mode == 'auto') or (order.crypto_type == 'LTC' and order.order_type != 'p2p_sell')
 
     if auto_send:
         result = await admin_order_service.approve_order_auto(order_id, admin_id, bot)
