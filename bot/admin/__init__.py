@@ -22,6 +22,9 @@ from .spin import router as spin_admin_router
 from .bank import router as bank_router  # <-- ДОБАВЛЕНО
 
 router = Router()
+from .procurement import router as procurement_router
+
+router.include_router(procurement_router)
 router.include_router(main_router)
 router.include_router(orders_router)
 router.include_router(finance_router)

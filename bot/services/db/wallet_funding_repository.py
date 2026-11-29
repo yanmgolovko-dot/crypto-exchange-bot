@@ -31,7 +31,8 @@ class WalletFunding:
 
 class WalletFundingRepository(BaseRepository):
     @db_retry()
-    async def record(self, funding: WalletFunding, admin_id: int, *, order_id: int | None = None) -> int | None:
+    async def record(self, funding: WalletFunding, admin_id: int, *, order_id: int | None = None,
+                     expected_procurement_stage: int | None = None) -> int | None:
         cost = funding.credited_cost
         tx_hash = funding.tx_hash.strip().lower()
         valid, error = validate_tx_hash(funding.coin, tx_hash)
@@ -62,6 +63,16 @@ class WalletFundingRepository(BaseRepository):
                 await cursor.close()
                 if row and order_id is not None:
                     await self._allocate(row[0], order_id, admin_id)
+                if row and expected_procurement_stage is not None:
+                    completed = await self.conn.execute(
+                        """
+                        UPDATE order_procurements SET stage = stage + 1
+                        WHERE order_id = ? AND stage = ? AND operator_id = ?
+                          AND EXISTS (SELECT 1 FROM exchange_orders WHERE id = ? AND status = 'paid')
+                        """, (order_id, expected_procurement_stage, admin_id, order_id),
+                    )
+                    if completed.rowcount != 1:
+                        raise ValueError("Этап закупки изменился. Откройте актуальную форму.")
                 await self.conn.commit()
             except BaseException:
                 await self.conn.rollback()

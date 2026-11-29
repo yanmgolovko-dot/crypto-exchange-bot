@@ -14,6 +14,8 @@ from bot.services.db import Database
 from bot.config.settings import config
 from bot.keyboards import receipt_received_keyboard, receipt_keyboard
 
+from bot.services.procurement import needs_procurement
+
 logger = logging.getLogger(__name__)
 
 
@@ -74,7 +76,7 @@ class PaymentService:
                         admin_id,
                         FSInputFile(file_path),
                         caption=caption,
-                        reply_markup=receipt_received_keyboard(order_id),
+                        reply_markup=receipt_received_keyboard(order_id, procurement=bool(order and needs_procurement(order))),
                         parse_mode="HTML"
                     )
                     logger.info(f"Чек отправлен админу {admin_id}")

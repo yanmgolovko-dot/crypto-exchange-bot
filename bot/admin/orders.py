@@ -19,6 +19,7 @@ from bot.services.order_service import OrderService
 from bot.services.admin_order_service import AdminOrderService
 from bot.services.coupon_service import coupon_service
 from bot.services.review_notifier import ask_for_review
+from bot.services.procurement import READY_STAGE, needs_procurement, publish_procurement_progress
 from bot.keyboards import admin_order_keyboard, manual_pending_keyboard, auto_pending_keyboard, receipt_received_keyboard
 from bot.admin.main import is_admin, notify_admins, send_receipt
 from bot.admin.states import AdminStates
@@ -258,7 +259,10 @@ async def admin_orders_search_by_id(message: Message, state: FSMContext, bot: Bo
 
     keyboard = InlineKeyboardBuilder()
     if order.status == 'paid':
-        keyboard.button(text="✅ Подтвердить", callback_data=f"admin_approve_{order.id}")
+        if needs_procurement(order):
+            keyboard.button(text="Откупить крипту", callback_data=f"procure_open_{order.id}")
+        else:
+            keyboard.button(text="✅ Подтвердить", callback_data=f"admin_approve_{order.id}")
         keyboard.button(text="❌ Отклонить", callback_data=f"admin_reject_{order.id}")
     elif order.status == 'processing':
         keyboard.button(text="✏️ Ввести хеш транзакции", callback_data=f"admin_enter_tx_hash_{order.id}")
@@ -379,6 +383,8 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
     if order.status == 'paid':
         if order.order_type == 'p2p_sell':
             keyboard.button(text="✅ Крипта получена, выплатить рубли", callback_data=f"admin_approve_{order.id}")
+        elif needs_procurement(order):
+            keyboard.button(text="Откупить крипту", callback_data=f"procure_open_{order.id}")
         else:
             keyboard.button(text="✅ Подтвердить", callback_data=f"admin_approve_{order.id}")
         keyboard.button(text="❌ Отклонить", callback_data=f"admin_reject_{order.id}")
@@ -475,6 +481,8 @@ async def admin_order_check(callback: CallbackQuery, bot: Bot):
     keyboard = InlineKeyboardBuilder()
     if order.order_type == 'p2p_sell':
         keyboard.button(text="✅ Крипта получена, выплатить рубли", callback_data=f"admin_approve_{order.id}")
+    elif needs_procurement(order):
+        keyboard.button(text="Откупить крипту", callback_data=f"procure_open_{order.id}")
     else:
         keyboard.button(text="✅ Оплата получена", callback_data=f"admin_approve_{order.id}")
     keyboard.button(text="❌ Отклонить", callback_data=f"admin_reject_{order.id}")
@@ -696,9 +704,17 @@ async def admin_approve_order(
         await callback.answer("Заявка завершена")
         return
     # ---- КОНЕЦ ЛОГИКИ P2P SELL ----
+    if order.status == "paid" and needs_procurement(order):
+        progress = await db.procurements.get(order_id)
+        if not progress or progress["stage"] != READY_STAGE:
+            await callback.answer("Сначала подтвердите зачисление в форме закупки.", show_alert=True)
+            keyboard = InlineKeyboardBuilder()
+            keyboard.button(text="Открыть закупку", callback_data=f"procure_open_{order_id}")
+            await callback.message.answer("Закупка по заявке", reply_markup=keyboard.as_markup())
+            return
 
     payment_mode = await db.get_payment_mode()
-    auto_send = (order.fulfillment_mode == 'express') or (payment_mode == 'auto') or (order.crypto_type == 'LTC' and order.order_type != 'p2p_sell')
+    auto_send = (order.fulfillment_mode == 'express') or (payment_mode == 'auto') or (order.crypto_type == 'LTC' and not needs_procurement(order))
 
     if auto_send:
         result = await admin_order_service.approve_order_auto(order_id, admin_id, bot)
@@ -786,8 +802,11 @@ async def admin_approve_order(
             f"Сейчас администратор отправит криптовалюту на ваш кошелёк.\n"
             f"Ожидайте транзакцию в ближайшее время."
         )
-        try: await bot.send_message(order.user_id, user_text, parse_mode="HTML")
-        except: pass
+        if not needs_procurement(order):
+            try:
+                await bot.send_message(order.user_id, user_text, parse_mode="HTML")
+            except Exception:
+                logger.warning("Не удалось уведомить клиента по заявке %s", order.id, exc_info=True)
 
         admin_text = (
             f"✏️ <b>Введите хеш транзакции для заявки #{order.public_order_number or order.id}</b>\n\n"
@@ -906,6 +925,7 @@ async def admin_reject_order(callback: CallbackQuery, bot: Bot, admin_order_serv
         await bot.send_message(order.user_id, f"❌ <b>Заявка #{order.public_order_number or order.id} отклонена.</b>\n\nПричина: Оплата не подтверждена.\nПо вопросам обратитесь в поддержку.", parse_mode="HTML")
     except: pass
 
+    await publish_procurement_progress(db, bot, order_id)
     result_text = f"❌ Заявка #{order.public_order_number or order.id} отклонена."
     reply_markup = InlineKeyboardBuilder().button(text="🔙 К заявкам", callback_data="admin_orders_menu").as_markup()
     try: await callback.message.edit_text(result_text, reply_markup=reply_markup)

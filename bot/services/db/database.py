@@ -6,6 +6,7 @@ from .user_repository import UserRepository
 from .order_repository import OrderRepository
 from .wallet_repository import WalletRepository
 from .wallet_funding_repository import WalletFundingRepository
+from .procurement_repository import ProcurementRepository
 from .bank_repository import BankRepository
 from .promo_repository import PromoRepository
 from .finance_repository import FinanceRepository
@@ -34,6 +35,7 @@ class Database:
         self.orders = OrderRepository(self._connection)
         self.wallets = WalletRepository(self._connection)
         self.wallet_fundings = WalletFundingRepository(self._connection)
+        self.procurements = ProcurementRepository(self._connection)
         self.bank = BankRepository(self._connection)
         self.promo = PromoRepository(self._connection)
         self.finance = FinanceRepository(self._connection)

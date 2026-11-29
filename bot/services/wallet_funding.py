@@ -6,12 +6,12 @@ from decimal import Decimal, ROUND_HALF_UP
 _MAX_UNITS = 10**16
 
 
-def parse_units(value: str, decimals: int) -> int:
+def parse_units(value: str, decimals: int, *, allow_zero: bool = False) -> int:
     clean = re.sub(r"[ \u00a0\u202f]", "", value.strip()).replace(",", ".")
     if not re.fullmatch(rf"[0-9]{{1,16}}(?:\.[0-9]{{1,{decimals}}})?", clean):
         raise ValueError("Введите положительное число без лишних знаков.")
     units = int(Decimal(clean) * 10**decimals)
-    if not 0 < units <= _MAX_UNITS:
+    if not (0 if allow_zero else 1) <= units <= _MAX_UNITS:
         raise ValueError("Сумма вне допустимого диапазона.")
     return units
 

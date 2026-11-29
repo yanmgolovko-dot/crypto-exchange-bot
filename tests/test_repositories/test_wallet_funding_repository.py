@@ -61,3 +61,37 @@ async def test_purchase_allocation_uses_only_order_volume_and_preserves_batch(db
         await db.wallet_fundings.record(replace(draft, tx_hash="b" * 64), 10, order_id=one)
     assert len(await db.wallet_fundings.list_recent()) == 1
     assert await db.wallet_fundings.get_order_cost(two) is None
+
+
+@pytest.mark.asyncio
+async def test_procurement_requires_current_operator_and_saves_with_funding(db):
+    await db.users.add_or_update_user(777, "tester", "Test", "Buyer")
+    wallet = await db.wallets.add_wallet("LTC", "procurement-wallet", "test-secret")
+    order_id = await db.orders.create_order(
+        user_id=777, username="tester", crypto_type="LTC", amount_rub=5500,
+        amount_crypto=0.49, rate=9000, fee_percent=10, crypto_address="test-buyer",
+        network_fee_crypto=0.00002,
+    )
+    await db.procurements.start(order_id, 10)
+    assert await db.procurements.get(order_id) is None
+    assert await db.orders.update_order_status(order_id, "paid", expected_status="pending")
+    await db.procurements.start(order_id, 10)
+    await db.procurements.start(order_id, 11)
+    assert not await db.procurements.advance(order_id, 11, 0, {})
+    assert await db.procurements.take(order_id, 11, 10, 0)
+    assert not await db.procurements.take(order_id, 12, 10, 0)
+    for stage in range(13):
+        assert await db.procurements.advance(order_id, 11, stage, {"wallet_id": wallet})
+    draft = WalletFunding(wallet, "LTC", 800_000, 100_000_000, 100_000_000,
+                          100_000_000, 99_000_000, 99_000_000, 98_000_000, "a" * 64)
+    with pytest.raises(ValueError, match="Этап закупки изменился"):
+        await db.wallet_fundings.record(draft, 10, order_id=order_id, expected_procurement_stage=13)
+    assert not await db.wallet_fundings.list_recent()
+    assert await db.wallet_fundings.get_order_cost(order_id) is None
+
+    funding = await db.wallet_fundings.record(draft, 11, order_id=order_id, expected_procurement_stage=13)
+    assert funding
+    progress = await db.procurements.get(order_id)
+    assert progress["stage"] == 14
+    assert progress["draft"] == {"wallet_id": wallet}
+    assert await db.wallet_fundings.record(draft, 11, order_id=order_id, expected_procurement_stage=13) is None

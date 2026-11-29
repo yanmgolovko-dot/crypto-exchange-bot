@@ -226,6 +226,16 @@ def init_db_sync():
     """)
 
     c.execute("""
+        CREATE TABLE IF NOT EXISTS order_procurements (
+            order_id INTEGER PRIMARY KEY REFERENCES exchange_orders(id) ON DELETE CASCADE,
+            operator_id INTEGER NOT NULL,
+            stage INTEGER NOT NULL DEFAULT 0,
+            draft_json TEXT NOT NULL DEFAULT '{}',
+            customer_message_id INTEGER
+        )
+    """)
+
+    c.execute("""
         CREATE TABLE IF NOT EXISTS order_funding_allocations (
             order_id INTEGER PRIMARY KEY REFERENCES exchange_orders(id) ON DELETE CASCADE,
             funding_id INTEGER NOT NULL REFERENCES wallet_fundings(id),

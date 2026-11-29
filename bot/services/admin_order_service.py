@@ -12,6 +12,7 @@ from bot.services.db import Database
 from bot.services.crypto_wallets import CryptoWalletManager
 from bot.services.coupon_service import coupon_service
 from bot.services.partner_service import partner_service
+from bot.services.procurement import needs_procurement, publish_procurement_progress
 from bot.utils.tx_validator import validate_tx_hash
 
 logger = logging.getLogger(__name__)
@@ -35,6 +36,10 @@ class AdminOrderService:
 
     async def _notify_user_about_completion(self, bot: Bot, order, tx_hash: str):
         """Отправляет клиенту сообщение о завершении заявки с хешем и ссылкой."""
+        try:
+            await publish_procurement_progress(self.db, bot, order.id)
+        except Exception:
+            logger.exception("Не удалось закрыть карточку закупки заявки %s", order.id)
         if not tx_hash or tx_hash == 'N/A':
             logger.warning(f"Не удалось отправить уведомление клиенту: tx_hash отсутствует для заявки #{order.id}")
             return
@@ -135,10 +140,15 @@ class AdminOrderService:
         required_amount = order.amount_crypto + fee_estimate
         logger.debug(f"Необходимая сумма с учётом комиссии ({fee_estimate} {order.crypto_type}): {required_amount} {order.crypto_type}")
 
+        payout_wallet_id = order.reserve_wallet_id
+        if needs_procurement(order):
+            progress = await self.db.procurements.get(order_id)
+            if progress:
+                payout_wallet_id = progress["draft"].get("wallet_id")
         selected_wallet = None
         units = round(order.amount_crypto * 100_000_000) + fee_sat
         for wallet in wallets:
-            if order.reserve_wallet_id is not None and wallet.id != order.reserve_wallet_id:
+            if payout_wallet_id is not None and wallet.id != payout_wallet_id:
                 continue
             balance_result = await self.wallet_manager.update_balance(wallet.id, force=True)
             if not balance_result['success']:
@@ -165,7 +175,7 @@ class AdminOrderService:
             amount=order.amount_crypto,
             wallet=selected_wallet,
             fee_sat=fee_sat,
-            confirmed_only=order.fulfillment_mode == 'express',
+            confirmed_only=order.fulfillment_mode == 'express' or payout_wallet_id is not None,
         )
         if not tx_result['success']:
             logger.error("Не удалось подтвердить отправку по заявке #%s: %s", order_id, tx_result.get('error'))

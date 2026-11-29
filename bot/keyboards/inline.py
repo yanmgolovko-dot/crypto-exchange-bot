@@ -115,9 +115,12 @@ def auto_pending_keyboard(order_id: int) -> InlineKeyboardMarkup:
     return keyboard.as_markup()
 
 
-def receipt_received_keyboard(order_id: int) -> InlineKeyboardMarkup:
+def receipt_received_keyboard(order_id: int, *, procurement: bool = False) -> InlineKeyboardMarkup:
     keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="✅ Подтвердить оплату", callback_data=f"admin_approve_{order_id}")
+    if procurement:
+        keyboard.button(text="Откупить крипту", callback_data=f"procure_open_{order_id}")
+    else:
+        keyboard.button(text="✅ Подтвердить оплату", callback_data=f"admin_approve_{order_id}")
     keyboard.button(text="❌ Отклонить", callback_data=f"admin_reject_{order_id}")
     keyboard.button(text="💬 Написать клиенту", callback_data=f"admin_msg_{order_id}")
     keyboard.button(text="Открыть заявку", callback_data=f"admin_order_manage_{order_id}")

@@ -8,6 +8,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
 from bot.services.db.order_repository import Order
+from bot.services.procurement import customer_progress, needs_procurement
 from bot.utils.helpers import escape_html, safe_edit_message
 from bot.utils.tx_validator import validate_tx_hash
 
@@ -70,12 +71,17 @@ async def order_details(callback: CallbackQuery):
     number = order.public_order_number or order.id
     debit, credit = _order_amounts(order)
     status = _ORDER_STATUSES.get(order.status, "Статус уточняется")
+    progress = await db.procurements.get(order.id) if needs_procurement(order) and order.status in {"paid", "processing"} else None
+    if progress:
+        status = "В работе"
     lines = [
         f"<b>Заявка #{number}</b> · {status}",
         "",
         f"Отдаёте  <b>{debit}</b>",
         f"Получаете  <b>{credit}</b>",
     ]
+    if progress:
+        lines.extend(["", customer_progress(progress["stage"])])
     if order.fulfillment_mode == "express":
         lines.append("Исполнение  Из резерва")
         if order.status == "pending" and order.reserve_until:
