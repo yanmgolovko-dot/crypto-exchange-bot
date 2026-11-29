@@ -120,7 +120,8 @@ def receipt_received_keyboard(order_id: int) -> InlineKeyboardMarkup:
     keyboard.button(text="✅ Подтвердить оплату", callback_data=f"admin_approve_{order_id}")
     keyboard.button(text="❌ Отклонить", callback_data=f"admin_reject_{order_id}")
     keyboard.button(text="💬 Написать клиенту", callback_data=f"admin_msg_{order_id}")
-    keyboard.adjust(2, 1)
+    keyboard.button(text="Открыть заявку", callback_data=f"admin_order_manage_{order_id}")
+    keyboard.adjust(2, 1, 1)
     return keyboard.as_markup()
 
 

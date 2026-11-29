@@ -390,6 +390,8 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
         else:
             keyboard.button(text="💳 Ввести реквизиты", callback_data=f"admin_enter_payment_details_{order.id}")
             keyboard.button(text="📎 Запросить чек", callback_data=f"admin_request_receipt_{order.id}")
+    if order.order_type == "shop" and order.fulfillment_mode == "standard" and order.status in {"paid", "processing", "completed"} and not payout:
+        keyboard.button(text="Закупка и результат заявки", callback_data=f"funding_for_order_{order.id}")
     keyboard.button(text="💬 Написать клиенту", callback_data=f"admin_msg_{order.id}")
     keyboard.button(text="🔙 Назад", callback_data="admin_orders_menu")
     keyboard.adjust(1)

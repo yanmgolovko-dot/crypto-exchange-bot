@@ -33,3 +33,31 @@ def test_input_precision():
     for value in ("NaN", "-1", "0", "1e2", "0,000000001"):
         with pytest.raises(ValueError):
             parse_units(value, 8)
+
+
+@pytest.mark.asyncio
+async def test_purchase_allocation_uses_only_order_volume_and_preserves_batch(db):
+    await db.users.add_or_update_user(777, "tester", "Test", "Buyer")
+    wallet = await db.wallets.add_wallet("LTC", "purchase-wallet-address", "test-private-key")
+    order_values = dict(
+        user_id=777, username="tester", crypto_type="LTC", amount_rub=5500,
+        amount_crypto=0.49, rate=9000, fee_percent=10, crypto_address="test-buyer-address",
+        network_fee_crypto=0.00002,
+    )
+    one = await db.orders.create_order(**order_values)
+    two = await db.orders.create_order(**order_values)
+    for order_id in (one, two):
+        assert await db.orders.update_order_status(order_id, "paid", expected_status="pending")
+    draft = WalletFunding(wallet, "LTC", 800_000, 100_000_000, 100_000_000,
+                          100_000_000, 99_000_000, 99_000_000, 98_000_000, "a" * 64)
+    funding = await db.wallet_fundings.record(draft, 10, order_id=one)
+
+    assert funding
+    assert tuple(await db.wallet_fundings.get_order_cost(one)) == (funding, 400_000, 16, 0)
+    assert await db.wallet_fundings.available_for_order(two) == []
+    with pytest.raises(ValueError, match="свободного объёма"):
+        await db.wallet_fundings.allocate(funding, two, 10)
+    with pytest.raises(ValueError, match="наличие привязки"):
+        await db.wallet_fundings.record(replace(draft, tx_hash="b" * 64), 10, order_id=one)
+    assert len(await db.wallet_fundings.list_recent()) == 1
+    assert await db.wallet_fundings.get_order_cost(two) is None

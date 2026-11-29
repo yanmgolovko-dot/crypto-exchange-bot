@@ -226,6 +226,20 @@ def init_db_sync():
     """)
 
     c.execute("""
+        CREATE TABLE IF NOT EXISTS order_funding_allocations (
+            order_id INTEGER PRIMARY KEY REFERENCES exchange_orders(id) ON DELETE CASCADE,
+            funding_id INTEGER NOT NULL REFERENCES wallet_fundings(id),
+            coin_units INTEGER NOT NULL CHECK (coin_units > 0),
+            network_units INTEGER NOT NULL CHECK (network_units >= 0),
+            coin_cost_kopecks INTEGER NOT NULL CHECK (coin_cost_kopecks >= 0),
+            network_cost_kopecks INTEGER NOT NULL CHECK (network_cost_kopecks >= 0),
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+    c.execute("CREATE INDEX IF NOT EXISTS idx_order_funding_lot ON order_funding_allocations(funding_id)")
+
+    c.execute("""
         CREATE TABLE IF NOT EXISTS crypto_transactions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_id INTEGER NOT NULL,

@@ -11,6 +11,8 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.admin.main import is_admin
 from bot.services.db import db
+from bot.services.crypto_api import crypto_api
+from bot.services.shop_tariff import estimate_restock_rate
 from bot.services.db.wallet_funding_repository import WalletFunding
 from bot.services.wallet_funding import parse_units
 from bot.utils.helpers import escape_html, safe_edit_message
@@ -105,34 +107,120 @@ async def funding_menu(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
-@router.callback_query(F.data == "funding_start")
+@router.callback_query(F.data.regexp(r"^funding_for_order_[1-9][0-9]*$"))
+async def funding_for_order(callback: CallbackQuery, state: FSMContext):
+    if not await is_admin(callback.from_user.id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    order_id = int(callback.data.rsplit("_", 1)[1])
+    order = await db.get_order(order_id)
+    if not order or order.order_type != "shop" or order.fulfillment_mode != "standard" or order.status not in {"paid", "processing", "completed"}:
+        await callback.answer("Закупка доступна для заявки под закупку после получения чека.", show_alert=True)
+        return
+    if await db.finance.get_staff_payout(order.id):
+        await callback.answer("Заявка отмечена как выплата сотруднику.", show_alert=True)
+        return
+
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="К заявке", callback_data=f"admin_order_manage_{order.id}")
+    lines = [f"<b>Закупка для заявки #{order.public_order_number or order.id}</b>"]
+    existing = await db.wallet_fundings.get_order_cost(order.id)
+    if existing:
+        funding_id, coin_cost, network_cost, rewards = existing
+        lines.extend([
+            f"Привязано пополнение #{funding_id}",
+            f"Стоимость монет: {_money(coin_cost)}",
+            f"Сеть по заявке: {_money(network_cost)}",
+            f"Партнёрские начисления в учёте: {rewards:,.2f} ₽",
+            f"После этих затрат: {order.amount_rub - (coin_cost + network_cost) / 100 - rewards:,.2f} ₽",
+        ])
+        keyboard.button(text="Открыть пополнение", callback_data=f"funding_view_{funding_id}")
+    else:
+        rates = await crypto_api.get_all_prices()
+        market = rates.get(order.crypto_type)
+        lines.append(f"К оплате по заявке: {order.amount_rub:,.2f} ₽")
+        lines.append(f"Надценка при оформлении: {order.commission_rub:,.2f} ₽")
+        if market:
+            tariff = await db.settings.get_shop_tariff(order.crypto_type)
+            rate = float(estimate_restock_rate(market, tariff))
+            estimate = (order.amount_crypto + (order.network_fee_crypto or 0)) * rate
+            lines += [
+                f"По рынку сейчас: {market:,.2f} ₽ за 1 {order.crypto_type}",
+                f"Оценка закупки и сети: {estimate:,.2f} ₽",
+                f"Оценка остатка до партнёрских расходов: {order.amount_rub - estimate:,.2f} ₽",
+            ]
+        else:
+            lines.append("Рыночный курс сейчас недоступен.")
+        lines.append("\nВыберите пополнение из журнала или внесите новое.")
+        for identifier, remaining in await db.wallet_fundings.available_for_order(order.id):
+            keyboard.button(text=f"Пополнение #{identifier} · {_coins(remaining)} {order.crypto_type}",
+                            callback_data=f"funding_use_{order.id}_{identifier}")
+        keyboard.button(text="Внести новую закупку", callback_data=f"funding_new_order_{order.id}")
+
+    if await state.get_state() == FundingEntry.entering.state:
+        await state.clear()
+    await safe_edit_message(callback.message, "\n".join(lines), keyboard.adjust(1).as_markup(), parse_mode="HTML")
+    await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^funding_(?:use|apply)_[0-9]+_[0-9]+$"))
+async def funding_use_for_order(callback: CallbackQuery):
+    admin_id = callback.from_user.id
+    if not await is_admin(admin_id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    action, order_id, funding_id = callback.data.split("_")[1:]
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="К закупке", callback_data=f"funding_for_order_{order_id}")
+    if action == "use":
+        keyboard.button(text="Подтвердить привязку", callback_data=f"funding_apply_{order_id}_{funding_id}")
+        text = f"Привязать пополнение #{funding_id}? Из партии будет учтён объём заявки и её сетевой сбор."
+    else:
+        try:
+            await db.wallet_fundings.allocate(int(funding_id), int(order_id), admin_id)
+        except ValueError as error:
+            await callback.answer(str(error), show_alert=True)
+            return
+        text = f"Пополнение #{funding_id} привязано к заявке."
+    await safe_edit_message(callback.message, text, keyboard.adjust(1).as_markup())
+    await callback.answer()
+
+
+@router.callback_query((F.data == "funding_start") | F.data.regexp(r"^funding_new_order_[1-9][0-9]*$"))
 async def funding_start(callback: CallbackQuery, state: FSMContext):
     if not await is_admin(callback.from_user.id):
         await callback.answer("Нет доступа.", show_alert=True)
         return
+    order_id = int(callback.data.rsplit("_", 1)[1]) if callback.data != "funding_start" else None
+    order = await db.get_order(order_id) if order_id else None
+    if order_id and not order:
+        await callback.answer("Заявка не найдена.", show_alert=True)
+        return
     keyboard = _keyboard()
-    for wallet in await db.get_all_wallets():
+    for wallet in await db.get_all_wallets(crypto_type=order.crypto_type if order else None):
         if wallet.crypto_type in {"BTC", "LTC"}:
             keyboard.button(text=f"{wallet.crypto_type} · {wallet.label or wallet.address[-8:]}",
-                            callback_data=f"funding_wallet_{wallet.id}")
+                            callback_data=f"funding_wallet_{wallet.id}_{order_id or 0}")
     await state.clear()
     await safe_edit_message(callback.message, "Выберите кошелёк бота, на который пришла криптовалюта.",
                             reply_markup=keyboard.adjust(1).as_markup())
     await callback.answer()
 
 
-@router.callback_query(F.data.regexp(r"^funding_wallet_[0-9]+$"))
+@router.callback_query(F.data.regexp(r"^funding_wallet_[0-9]+(?:_[0-9]+)?$"))
 async def funding_wallet(callback: CallbackQuery, state: FSMContext):
     if not await is_admin(callback.from_user.id):
         await callback.answer("Нет доступа.", show_alert=True)
         return
-    wallet_id = int(callback.data.rsplit("_", 1)[1])
+    _, _, wallet_id, *order = callback.data.split("_")
+    wallet_id = int(wallet_id)
+    order_id = (int(order[0]) or None) if order else None
     wallets = await db.get_all_wallets()
     wallet = next((item for item in wallets if item.id == wallet_id), None)
     if not wallet or wallet.crypto_type not in {"BTC", "LTC"}:
         await callback.answer("Кошелёк недоступен.", show_alert=True)
         return
-    data = {"wallet_id": wallet.id, "coin": wallet.crypto_type, "step": 0}
+    data = {"wallet_id": wallet.id, "coin": wallet.crypto_type, "step": 0, "order_id": order_id}
     await state.set_data(data)
     await state.set_state(FundingEntry.entering)
     await safe_edit_message(callback.message, _prompt(data),
@@ -200,13 +288,19 @@ async def funding_save(callback: CallbackQuery, state: FSMContext):
     if not data.get("token") or callback.data != f"funding_save_{data['token']}":
         await callback.answer("Этот черновик уже закрыт или изменился.", show_alert=True)
         return
-    identifier = await db.wallet_fundings.record(_draft(data), callback.from_user.id)
+    try:
+        identifier = await db.wallet_fundings.record(_draft(data), callback.from_user.id, order_id=data.get("order_id"))
+    except ValueError as error:
+        await callback.answer(str(error), show_alert=True)
+        return
     if identifier is None:
         await callback.answer("Этот хеш уже записан для кошелька или кошелёк недоступен.", show_alert=True)
         return
     await state.clear()
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="К пополнениям", callback_data="funding_menu")
+    if data.get("order_id"):
+        keyboard.button(text="К расчёту заявки", callback_data=f"funding_for_order_{data['order_id']}")
     await safe_edit_message(callback.message, f"Пополнение #{identifier} записано.", reply_markup=keyboard.as_markup())
     await callback.answer()
 
