@@ -402,9 +402,12 @@ class ConfirmationStep(OrderCreationStep):
             f"Кошелёк  <code>{html.escape(self.data.wallet_address)}</code>\n"
         )
         if self.data.discount_percent:
-            text += f"Скидка по промокоду  {self.data.discount_percent}%\n"
+            text += f"Промокод  {self.data.discount_percent}%\n"
         if self.data.coupon_code:
             text += f"Купон  {html.escape(self.data.coupon_code)}\n"
+
+        if calc_result['markup_floor_applied'] and (self.data.discount_percent or self.data.coupon_code):
+            text += "Минимальная надценка за покупку — 900 ₽.\n"
 
         await message.answer(text, reply_markup=confirm_order_keyboard(0), parse_mode="HTML")
 

@@ -3,7 +3,7 @@
 
 import math
 import logging
-from decimal import Decimal, ROUND_CEILING
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 
 from bot.services.db import Database
@@ -26,10 +26,7 @@ def _ceil_crypto(value: float) -> float:
 class OrderService:
     """Сервис для расчёта и создания заявок."""
 
-    MIN_FEE_USD = {
-        'BTC': 9.0,
-        'LTC': 4.5
-    }
+    MIN_MARKUP_RUB = Decimal("900.00")
 
     DEFAULT_NETWORK_FEE_SAT = {
         'BTC': 800,
@@ -58,7 +55,7 @@ class OrderService:
         return None
 
     async def get_shop_rate(self, crypto_type: str, market_rate: Optional[float] = None) -> Optional[float]:
-        if crypto_type not in self.MIN_FEE_USD:
+        if crypto_type not in self.DEFAULT_NETWORK_FEE_SAT:
             return None
         if market_rate is None:
             market_rate = await self.get_shop_market_rate(crypto_type)
@@ -87,18 +84,11 @@ class OrderService:
             logger.error("Не удалось получить курс криптовалюты")
             return None
 
-        usd_rub = await self.crypto_api.get_usdt_rub()
-        if not usd_rub:
-            logger.error("Не удалось получить курс USD/RUB")
+        fee_percent_config = Decimal(str(await self.db.get_exchange_fee()))
+        if not fee_percent_config.is_finite() or fee_percent_config < 0:
+            logger.error("Некорректная процентная надценка")
             return None
-        logger.debug(f"Курс USD/RUB: {usd_rub}")
-
-        fee_percent_config = await self.db.get_exchange_fee()
-        logger.debug(f"Базовая комиссия (процент): {fee_percent_config}%")
-
-        min_fee_usd = self.MIN_FEE_USD.get(crypto_type, 0)
-        if min_fee_usd == 0:
-            logger.error(f"Неизвестный тип криптовалюты: {crypto_type}")
+        if not math.isfinite(amount) or amount <= 0:
             return None
 
         if input_type == 'rub':
@@ -117,25 +107,18 @@ class OrderService:
                 net_amount = max(0, net_amount_initial - coupon_data['discount_value'])
             logger.debug(f"После купона на заказ: net_amount = {net_amount:.2f}")
 
-        fee_rub_percent = net_amount * fee_percent_config / 100
-        fee_usd_percent = fee_rub_percent / usd_rub
-        fee_usd = max(min_fee_usd, fee_usd_percent)
-        fee_usd_discounted = fee_usd * (1 - discount_percent / 100)
-
-        target_fee_usd = fee_usd_discounted
+        if net_amount <= 0:
+            return None
+        markup = Decimal(str(net_amount)) * fee_percent_config / 100
+        markup *= 1 - Decimal(str(discount_percent)) / 100
         if coupon_data and coupon_data.get('discount_on') == 'commission':
+            discount = Decimal(str(coupon_data['discount_value']))
             if coupon_data['discount_type'] == 'percent':
-                target_fee_usd = fee_usd_discounted * (1 - coupon_data['discount_value'] / 100)
+                markup *= 1 - discount / 100
             else:
-                target_fee_rub_initial = fee_usd_discounted * usd_rub
-                target_fee_rub = max(0, target_fee_rub_initial - coupon_data['discount_value'])
-                target_fee_usd = target_fee_rub / usd_rub
-            logger.debug(f"После купона на комиссию: target_fee_usd = {target_fee_usd:.2f}")
-
-        target_fee_rub = target_fee_usd * usd_rub
-        logger.debug(
-            f"Комиссия по проценту: {fee_usd_percent:.2f} USD, "
-            f"финальная: {target_fee_usd:.2f} USD, в рублях: {target_fee_rub:.2f}"
+                markup -= discount
+        target_fee_rub = max(self.MIN_MARKUP_RUB, markup).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
         )
 
         # Скрытая сетевая комиссия: закладывается в gross_amount, клиент её не видит
@@ -153,12 +136,9 @@ class OrderService:
         else:
             amount_crypto = _ceil_crypto(net_amount / rate)
 
-        # A discount or quantity rounding must not push the quote below the coin and network cost.
-        cost_floor = (Decimal(str(amount_crypto)) + Decimal(str(network_fee_crypto))) * Decimal(str(rate))
-        gross_raw = max(
-            cost_floor,
-            Decimal(str(net_amount)) + Decimal(str(target_fee_rub)) + Decimal(str(network_fee_rub)),
-        )
+        # The markup is charged on top of the quantity actually delivered and its network fee.
+        coin_and_network_cost = (Decimal(str(amount_crypto)) + Decimal(str(network_fee_crypto))) * Decimal(str(rate))
+        gross_raw = coin_and_network_cost + target_fee_rub
         gross_rounded = int((gross_raw / 100).to_integral_value(rounding=ROUND_CEILING)) * 100
 
         total_markup = gross_rounded - net_amount
@@ -174,9 +154,8 @@ class OrderService:
             'fee_amount': round(total_markup, 2),
             'discount_percent': discount_percent,
             'input_type': input_type,
-            'fee_usd': round(target_fee_usd, 2),
-            'usd_rub': round(usd_rub, 2),
-            'commission_rub': round(target_fee_rub, 2),
+            'commission_rub': float(target_fee_rub),
+            'markup_floor_applied': markup < self.MIN_MARKUP_RUB,
             'network_fee_rub': round(network_fee_rub, 2),
             'network_fee_crypto': round(network_fee_crypto, 8),
             'network_fee_sat': network_fee_sat,

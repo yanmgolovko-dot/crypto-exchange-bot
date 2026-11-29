@@ -81,5 +81,27 @@ async def test_latest_funding_sets_quote_floor():
     )
     assert quote["rate"] == 5_200_343.12
     assert quote["amount_crypto"] == 0.001
-    assert quote["gross_amount"] == 5300
+    assert quote["gross_amount"] == 6200
+    assert quote["commission_rub"] == 900
     assert quote["gross_amount"] >= (quote["amount_crypto"] + quote["network_fee_crypto"]) * quote["rate"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coin,market_rate,network_units", [("BTC", 5_000_000, 800), ("LTC", 3_500, 2000)])
+@pytest.mark.parametrize("amount,percent,discount,expected", [
+    (3_200, 10, 0, 900), (9_000, 10, 0, 900), (10_000, 10, 0, 1000),
+    (6_000, 15, 0, 900), (10_000, 15, 0, 1500), (10_000, 10, 50, 900),
+])
+async def test_shop_markup_uses_ruble_minimum_and_existing_percentage(coin, market_rate, network_units, amount, percent, discount, expected):
+    db = MagicMock()
+    db.wallet_fundings.latest_unit_cost_rub = AsyncMock(return_value=None)
+    db.get_exchange_fee = AsyncMock(return_value=percent)
+    db.get_setting = AsyncMock(return_value=str(network_units))
+    api = AsyncMock()
+    api.get_usdt_rub.side_effect = AssertionError("Conversion is unnecessary for the RUB markup")
+    service = OrderService(db, api)
+
+    quote = await service.calculate_order(coin, "rub", amount, discount_percent=discount, rate=market_rate)
+
+    assert quote["commission_rub"] == expected
+    assert quote["network_fee_sat"] == network_units
+    assert quote["gross_amount"] >= (quote["amount_crypto"] + quote["network_fee_crypto"]) * quote["rate"] + expected - 0.01
