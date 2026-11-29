@@ -213,6 +213,16 @@ async def admin_orders_search(callback: CallbackQuery, state: FSMContext):
     await callback.message.answer("🔍 Введите номер заявки (ID):")
     await callback.answer()
 
+async def _staff_payout_controls(order, text, keyboard):
+    payout = await db.finance.get_staff_payout(order.id)
+    if payout:
+        text += f"💼 Выплата сотруднику · {payout[2]:,.2f} ₽ по курсу заявки\n"
+        text += f"Отметил администратор ID {payout[0]} · {payout[1]} UTC\n"
+    elif order.status == "completed" and order.order_type in (None, "shop"):
+        keyboard.button(text="💼 Отметить выплату сотруднику", callback_data=f"admin_staff_payout_{order.id}")
+    return text, payout
+
+
 @router.message(AdminStates.searching_order)
 async def admin_orders_search_by_id(message: Message, state: FSMContext, bot: Bot):
     admin_id = message.from_user.id
@@ -259,6 +269,7 @@ async def admin_orders_search_by_id(message: Message, state: FSMContext, bot: Bo
         if explorer_url: text += f"<a href='{explorer_url}'>👀 Открыть в эксплорере</a>\n"
 
     keyboard = InlineKeyboardBuilder()
+    text, _ = await _staff_payout_controls(order, text, keyboard)
     if order.status == 'paid':
         if needs_procurement(order):
             keyboard.button(text="Откупить крипту", callback_data=f"procure_open_{order.id}")
@@ -373,14 +384,8 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
         text += f"\n⚡ Из резерва · кошелёк #{order.reserve_wallet_id}\n"
         text += f"Доплата за скорость: {order.speed_surcharge_rub:,} ₽\n"
 
-    payout = await db.finance.get_staff_payout(order_id)
-    if payout:
-        text += f"💼 Выплата сотруднику · {payout[2]:,.2f} ₽ по курсу заявки\n"
-        text += f"Отметил администратор ID {payout[0]} · {payout[1]} UTC\n"
-
     keyboard = InlineKeyboardBuilder()
-    if not payout and order.status == "completed" and order.order_type in (None, "shop"):
-        keyboard.button(text="💼 Отметить выплату сотруднику", callback_data=f"admin_staff_payout_{order.id}")
+    text, payout = await _staff_payout_controls(order, text, keyboard)
     if order.status == 'paid':
         if order.order_type == 'p2p_sell':
             keyboard.button(text="✅ Крипта получена, выплатить рубли", callback_data=f"admin_approve_{order.id}")
