@@ -86,6 +86,20 @@ async def reviews_back_main(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data == "quote_verified_reviews")
+async def quote_verified_reviews(callback: CallbackQuery):
+    await callback.answer()
+    reviews = await db.reviews.get_verified_reviews(limit=3)
+    lines = ["<b>Отзывы по завершённым обменам</b>"]
+    for review in reviews:
+        comment = escape_html((review.comment or "").strip()[:450])
+        lines.append(f"{'⭐' * review.rating} · {review.created_at[:10]}\n{comment}" if comment else
+                     f"{'⭐' * review.rating} · {review.created_at[:10]}")
+    if not reviews:
+        lines.append("Пока нет опубликованных отзывов по завершённым заявкам.")
+    await callback.message.reply("\n\n".join(lines), parse_mode="HTML")
+
+
 # ========== ПРЕДЛОЖЕНИЕ ОСТАВИТЬ ОТЗЫВ ПОСЛЕ ЗАЯВКИ ==========
 @router.callback_query(F.data.startswith("review_rate_"))
 async def review_rate_callback(callback: CallbackQuery, state: FSMContext):

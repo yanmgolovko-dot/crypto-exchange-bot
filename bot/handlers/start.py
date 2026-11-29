@@ -10,6 +10,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.user_service import UserService
+from bot.services.acquisition import SHOP_ROUTES, parse_campaign_link
 from bot.services.coupon_service import coupon_service
 from bot.keyboards import main_menu_keyboard, exchange_menu_keyboard, exchange_crypto_select_keyboard
 from bot.services.db import db
@@ -68,7 +69,7 @@ async def _is_p2p_enabled() -> bool:
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message, state: FSMContext, user_service: UserService):
+async def cmd_start(message: Message, state: FSMContext, user_service: UserService, **services):
     user_id = message.from_user.id
     first_name = message.from_user.first_name
     username = message.from_user.username
@@ -77,8 +78,12 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
 
     await state.clear()
 
+    from .exchange import user_managers
+
+    user_managers.pop(user_id, None)
     args = message.text.split()
     payload = args[1] if len(args) > 1 else ""
+    route, source = parse_campaign_link(payload)
     referred_by = None
     if payload:
         try:
@@ -97,11 +102,24 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
         )
         await coupon_service.give_welcome_coupon(user_id)
 
-        if is_new and not referred_by and re.fullmatch(r"src_[a-z0-9_-]{1,48}", payload):
-            await db.users.record_acquisition_source(user_id, payload[4:])
+        if is_new and not referred_by and source:
+            await db.users.record_acquisition_source(user_id, source)
             
     except Exception as e:
         logger.error(f"[{user_id}] Ошибка при регистрации пользователя: {e}", exc_info=True)
+
+    if route and not referred_by:
+        if route in SHOP_ROUTES:
+            from .exchange import start_shop_purchase
+
+            await message.answer("Покупка на кошелёк", reply_markup=main_menu_keyboard())
+            await start_shop_purchase(message, state, services, SHOP_ROUTES[route])
+            return
+        from .p2p import show_p2p_direction
+
+        action, coin = route.split("_", 1)
+        if await show_p2p_direction(message, state, action, coin.upper()):
+            return
 
     welcome_text = (
         f"<b>Обмен криптовалют</b>\n\n"

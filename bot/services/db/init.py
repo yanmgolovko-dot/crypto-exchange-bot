@@ -577,6 +577,13 @@ def init_db_sync():
             context TEXT NOT NULL
         )
     """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS acquisition_steps (
+            user_id INTEGER NOT NULL REFERENCES user_acquisition(user_id) ON DELETE CASCADE,
+            step TEXT NOT NULL CHECK (step IN ('direction', 'quote')),
+            PRIMARY KEY (user_id, step)
+        )
+    """)
     c.execute("CREATE INDEX IF NOT EXISTS idx_users_referred_by ON users(referred_by)")
     c.execute("CREATE INDEX IF NOT EXISTS idx_orders_user_status ON exchange_orders(user_id, status)")
 

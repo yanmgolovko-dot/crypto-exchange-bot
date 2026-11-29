@@ -135,6 +135,44 @@ class UserRepository(BaseRepository):
             return await cursor.fetchall()
 
     @db_retry()
+    async def record_acquisition_step(self, user_id: int, step: str) -> None:
+        async with self.lock:
+            await self.conn.execute("""
+                INSERT INTO acquisition_steps (user_id, step)
+                SELECT user_id, ? FROM user_acquisition WHERE user_id = ?
+                ON CONFLICT(user_id, step) DO NOTHING
+            """, (step, user_id))
+            await self.conn.commit()
+
+    @db_retry()
+    async def acquisition_funnel(self):
+        async with self.lock:
+            cursor = await self.conn.execute("""
+                WITH order_milestones AS (
+                    SELECT o.user_id,
+                        MAX(CASE WHEN o.bank_receipt IS NOT NULL OR
+                            (o.order_type = 'p2p_sell' AND o.tx_hash IS NOT NULL) THEN 1 ELSE 0 END) AS evidence,
+                        MAX(o.status = 'completed') AS completed
+                    FROM user_acquisition a JOIN exchange_orders o ON o.user_id = a.user_id
+                    WHERE o.created_at >= a.recorded_at
+                      AND NOT EXISTS (SELECT 1 FROM financial_records f WHERE f.order_id = o.id AND f.category = 'staff_payout')
+                    GROUP BY o.user_id
+                )
+                SELECT a.source, COUNT(*),
+                    SUM(m.user_id IS NOT NULL OR d.user_id IS NOT NULL OR q.user_id IS NOT NULL),
+                    SUM(m.user_id IS NOT NULL OR q.user_id IS NOT NULL),
+                    COUNT(m.user_id),
+                    SUM(COALESCE(m.evidence, 0) OR COALESCE(m.completed, 0)),
+                    SUM(COALESCE(m.completed, 0))
+                FROM user_acquisition a
+                LEFT JOIN acquisition_steps d ON d.user_id = a.user_id AND d.step = 'direction'
+                LEFT JOIN acquisition_steps q ON q.user_id = a.user_id AND q.step = 'quote'
+                LEFT JOIN order_milestones m ON m.user_id = a.user_id
+                GROUP BY a.source ORDER BY COUNT(*) DESC, a.source LIMIT 40
+            """)
+            return await cursor.fetchall()
+
+    @db_retry()
     async def get_user(self, user_id: int) -> Optional[User]:
         async with self.lock:
             self.conn.row_factory = aiosqlite.Row

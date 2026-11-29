@@ -285,6 +285,7 @@ class PromoOrCouponStep(OrderCreationStep):
             text = f"🎁 <b>Промокод или купон</b>\n\nЕсли у вас есть промокод или купон, введите его ниже.\nИли нажмите «Пропустить», чтобы продолжить без скидки."
             keyboard = InlineKeyboardBuilder().button(text="⏩ Пропустить", callback_data="skip_promo_or_coupon").button(text="🔙 Назад", callback_data="back_to_amount").as_markup()
             await message.answer(preview + text, reply_markup=keyboard, parse_mode="HTML")
+        await db.users.record_acquisition_step(self.data.user_id, "quote")
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         code = message.text.strip()
@@ -448,6 +449,7 @@ class ConfirmationStep(OrderCreationStep):
         elif self._offer["enabled"]:
             text += "\nБыстрый обмен на эту сумму сейчас недоступен.\n"
         keyboard.button(text=f"Под закупку · {self.data.gross_amount:,.0f} ₽", callback_data=f"shop_buy_standard_{self._quote_token}")
+        keyboard.button(text="Отзывы по обменам", callback_data="quote_verified_reviews")
         keyboard.button(text="Отмена", callback_data="cancel_order_creation")
         text += f"\nПод закупку: ориентир {self._offer['standard_minutes']} мин после проверки оплаты.\n"
         text += "\nРасчёт действует 5 минут."

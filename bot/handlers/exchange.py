@@ -189,13 +189,18 @@ async def process_invalid_receipt(message: Message, state: FSMContext):
 
 @router.message(F.text.in_({"💰 Купить криптовалюту", "Купить BTC", "Купить LTC"}))
 async def buy_crypto(message: Message, state: FSMContext, **services):
+    coin = {"Купить BTC": "BTC", "Купить LTC": "LTC"}.get(message.text)
+    await start_shop_purchase(message, state, services, coin)
+
+
+async def start_shop_purchase(message: Message, state: FSMContext, services, coin: str | None):
+    await state.clear()
     user_id = message.from_user.id
-    if user_id in user_managers:
-        del user_managers[user_id]
     manager = OrderCreationManager(state, user_id, message.from_user.username)
     user_managers[user_id] = manager
-    coin = {"Купить BTC": "BTC", "Купить LTC": "LTC"}.get(message.text)
     await manager.start(message, services, coin=coin)
+    if coin:
+        await services["db"].users.record_acquisition_step(user_id, "direction")
 
 
 @router.message(HasActiveManagerFilter())

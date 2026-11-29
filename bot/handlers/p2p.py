@@ -103,19 +103,33 @@ async def _block_if_disabled(target) -> bool:
 
 @router.callback_query(F.data.regexp(r"^exch_(buy|sell)_(USDT|TRX|BTC|LTC)$"))
 async def p2p_coin_selected(callback: CallbackQuery, state: FSMContext):
-    if await _block_if_disabled(callback):
-        return
-    parts = callback.data.split("_")
-    action, coin = parts[1], parts[2]
+    _, action, coin = callback.data.split("_")
+    await show_p2p_direction(callback, state, action, coin)
+
+
+async def show_p2p_direction(target, state: FSMContext, action: str, coin: str) -> bool:
+    if await _block_if_disabled(target):
+        return False
+    is_callback = isinstance(target, CallbackQuery)
     rate = await _get_rate(coin, action)
     if rate <= 0:
-        await callback.answer(f"⚠️ Курс для {COIN_NAMES[coin]} ({action}) не настроен. Обратитесь в поддержку.", show_alert=True)
-        return
+        warning = f"Курс для {COIN_NAMES[coin]} временно недоступен. Выберите другое направление."
+        if is_callback:
+            await target.answer(warning, show_alert=True)
+        else:
+            await target.answer(warning)
+        return False
     await state.update_data(p2p_action=action, p2p_coin=coin, p2p_rate=rate)
     verb = "купить" if action == "buy" else "продать"
     text = f"{COIN_NAMES[coin]} — <b>{verb}</b>\n\nТекущий курс: <b>{_fmt_rub(rate)} ₽</b> за 1 {coin}\nСеть: <b>{COIN_NETWORKS[coin]}</b>\n\nВ чём вы хотите ввести сумму?"
-    await safe_edit_message(callback.message, text, reply_markup=exchange_input_currency_keyboard(action, coin), parse_mode="HTML")
-    await callback.answer()
+    keyboard = exchange_input_currency_keyboard(action, coin)
+    if is_callback:
+        await safe_edit_message(target.message, text, reply_markup=keyboard, parse_mode="HTML")
+        await target.answer()
+    else:
+        await target.answer(text, reply_markup=keyboard, parse_mode="HTML")
+    await db.users.record_acquisition_step(target.from_user.id, "direction")
+    return True
 
 
 @router.callback_query(F.data.regexp(r"^exch_input_(buy|sell)_(USDT|TRX|BTC|LTC)_(rub|crypto)$"))
@@ -229,6 +243,8 @@ async def _p2p_ask_for_details_or_wallet(target, state: FSMContext):
         await state.set_state(P2PStates.entering_payment_details)
         if isinstance(target, CallbackQuery): await target.message.answer(prompt, reply_markup=kb.as_markup(), parse_mode="HTML")
         else: await target.answer(prompt, reply_markup=kb.as_markup(), parse_mode="HTML")
+
+    await db.users.record_acquisition_step(target.from_user.id, "quote")
 
 
 @router.callback_query(P2PStates.entering_promo, F.data.startswith("apply_coupon_"))

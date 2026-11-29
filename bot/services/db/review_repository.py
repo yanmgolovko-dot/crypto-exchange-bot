@@ -82,6 +82,18 @@ class ReviewRepository(BaseRepository):
             return [self._row_to_review(row) for row in rows]
 
     @db_retry()
+    async def get_verified_reviews(self, limit: int = 3) -> List[Review]:
+        async with self.lock:
+            self.conn.row_factory = aiosqlite.Row
+            cursor = await self.conn.execute("""
+                SELECT r.* FROM reviews r JOIN exchange_orders o ON o.id = r.order_id AND o.user_id = r.user_id
+                WHERE r.is_approved = 1 AND r.fake_exchanges IS NULL AND o.status = 'completed'
+                  AND NOT EXISTS (SELECT 1 FROM financial_records f WHERE f.order_id = o.id AND f.category = 'staff_payout')
+                ORDER BY r.created_at DESC, r.id DESC LIMIT ?
+            """, (limit,))
+            return [self._row_to_review(row) for row in await cursor.fetchall()]
+
+    @db_retry()
     async def get_pending_reviews(self) -> List[Review]:
         async with self.lock:
             self.conn.row_factory = aiosqlite.Row

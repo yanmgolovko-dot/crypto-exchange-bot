@@ -8,6 +8,7 @@
 import logging
 import re
 from aiogram import Router, F, Bot
+from aiogram.filters import Command
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -15,6 +16,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.admin.main import is_admin
 from bot.admin.states import AdminStates
 from bot.services.db import db
+from bot.services.acquisition import parse_campaign_link
 from bot.utils.helpers import escape_html
 
 logger = logging.getLogger(__name__)
@@ -241,12 +243,36 @@ async def acquisition_stats(callback: CallbackQuery, bot: Bot):
         "Для каждой площадки задайте своё имя после src_. Например, для визитки:",
         f"<code>https://t.me/{username}?start=src_card</code>",
         "",
-        "<b>Источник · Новые клиенты → Первый обмен</b>",
+        f"<code>https://t.me/{username}?start=go_ltc_grand_chat</code>",
+        "Своя ссылка: /campaign название btc|ltc|buy_usdt|sell_usdt",
+        "",
+        "<b>Источник · Старт → Направление → Расчёт → Заявка → Чек или хеш → Обмен</b>",
     ]
-    rows = await db.users.acquisition_stats()
-    lines.extend(f"{escape_html(source)} · {visitors} → {buyers}" for source, visitors, buyers in rows)
+    rows = await db.users.acquisition_funnel()
+    for source, *counts in rows:
+        conversion = counts[-1] * 100 / counts[0]
+        stages = " → ".join(str(count) for count in counts)
+        lines.append(f"{escape_html(source)} · {stages} ({conversion:.0f}%)")
     if not rows:
         lines.append("По рекламным ссылкам пока нет регистраций.")
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="Назад", callback_data="admin_ref_links_menu")
     await callback.message.edit_text("\n".join(lines), parse_mode="HTML", reply_markup=keyboard.as_markup())
+
+
+@router.message(Command("campaign"))
+async def campaign_link(message: Message, bot: Bot):
+    if not await is_admin(message.from_user.id):
+        return
+    parts = (message.text or "").split()
+    if len(parts) != 3:
+        await message.answer("Пример: /campaign grand_chat ltc")
+        return
+    _, source, route = parts
+    payload = f"go_{route.lower()}_{source.lower()}"
+    parsed_route, _ = parse_campaign_link(payload)
+    if not parsed_route:
+        await message.answer("Название: до 48 латинских букв, цифр, дефисов или подчёркиваний. Направление: btc, ltc, buy_usdt, sell_usdt или другая поддерживаемая пара.")
+        return
+    username = (await bot.get_me()).username
+    await message.answer(f"<code>https://t.me/{username}?start={payload}</code>", parse_mode="HTML")
