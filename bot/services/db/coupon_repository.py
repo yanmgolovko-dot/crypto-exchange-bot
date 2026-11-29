@@ -179,10 +179,14 @@ class CouponRepository(BaseRepository):
         """
         logger.info(f"Применение купона ID {coupon_id} пользователем {user_id} для заказа #{order_id}")
         async with self.lock:
-            await self.conn.execute("""
+            cursor = await self.conn.execute("""
                 INSERT INTO coupon_usage (coupon_id, user_id, order_id)
-                VALUES (?, ?, ?)
-            """, (coupon_id, user_id, order_id))
+                SELECT id, ?, ? FROM coupons WHERE id = ?
+                  AND (owner_id IS NULL OR owner_id = ?)
+            """, (user_id, order_id, coupon_id, user_id))
+            if cursor.rowcount != 1:
+                await self.conn.commit()
+                return False
             await self.conn.execute("""
                 UPDATE coupons SET used_count = used_count + 1 WHERE id = ?
             """, (coupon_id,))

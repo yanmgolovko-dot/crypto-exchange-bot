@@ -130,10 +130,14 @@ class PromoRepository(BaseRepository):
         """
         logger.info(f"Применение промокода ID {promo_id} пользователем {user_id} для заказа #{order_id}")
         async with self.lock:
-            await self.conn.execute("""
+            cursor = await self.conn.execute("""
                 INSERT INTO promo_usage (promo_id, user_id, order_id)
-                VALUES (?, ?, ?)
-            """, (promo_id, user_id, order_id))
+                SELECT id, ?, ? FROM promo_codes WHERE id = ?
+                  AND (owner_id IS NULL OR owner_id = ?)
+            """, (user_id, order_id, promo_id, user_id))
+            if cursor.rowcount != 1:
+                await self.conn.commit()
+                return False
             await self.conn.execute("""
                 UPDATE promo_codes SET used_count = used_count + 1 WHERE id = ?
             """, (promo_id,))

@@ -2,6 +2,7 @@
 """Обработчики админ-панели для управления промокодами (с поддержкой персональных кодов)."""
 
 import logging
+import re
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
@@ -12,6 +13,18 @@ from bot.services.db import db
 from bot.admin.main import is_admin
 from bot.admin.states import AdminStates
 from bot.utils.helpers import safe_edit_message, escape_html
+
+async def resolve_discount_recipient(value: str):
+    value = value.strip()
+    if re.fullmatch(r"[0-9]{1,19}", value):
+        user_id = int(value)
+        if 0 < user_id <= 2**63 - 1:
+            return await db.get_user(user_id)
+        return None
+    if re.fullmatch(r"@?[A-Za-z0-9_]{1,32}", value):
+        return await db.get_user_by_username(value)
+    return None
+
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -161,7 +174,7 @@ async def admin_promo_owner_choice(message: Message, state: FSMContext):
 
     kb = InlineKeyboardBuilder()
     kb.button(text="🌍 Глобальный (для всех)", callback_data="admin_promo_owner_global")
-    kb.button(text="👤 Персональный (для User ID)", callback_data="admin_promo_owner_personal")
+    kb.button(text="👤 Одному пользователю", callback_data="admin_promo_owner_personal")
     kb.button(text="🔙 Отмена", callback_data="admin_promo_menu")
     kb.adjust(1)
 
@@ -195,7 +208,7 @@ async def admin_promo_owner_chosen(callback: CallbackQuery, state: FSMContext):
         await state.set_state(PromoOwnerStates.entering_owner_id)
         await safe_edit_message(
             callback.message,
-            "👤 Введите <b>User ID</b> пользователя, которому будет доступен этот промокод:",
+            "👤 Введите <b>Telegram ID или @ник</b> пользователя, которому будет доступен этот промокод:",
             parse_mode="HTML"
         )
         await callback.answer()
@@ -204,7 +217,7 @@ async def admin_promo_owner_chosen(callback: CallbackQuery, state: FSMContext):
     await callback.answer("❌ Неизвестный выбор", show_alert=True)
 
 
-@router.message(PromoOwnerStates.entering_owner_id)
+@router.message(PromoOwnerStates.entering_owner_id, F.text, ~F.text.startswith("/"))
 async def admin_promo_owner_id_input(message: Message, state: FSMContext):
     """Обработка введённого User ID и создание персонального промокода."""
     admin_id = message.from_user.id
@@ -213,30 +226,12 @@ async def admin_promo_owner_id_input(message: Message, state: FSMContext):
         await state.clear()
         return
 
-    try:
-        owner_id = int(message.text.strip())
-        if owner_id <= 0:
-            raise ValueError
-    except ValueError:
-        await message.answer("❌ Введите корректный числовой User ID (целое положительное число):")
-        return
-
-    try:
-        user = await db.get_user(owner_id)
-    except Exception as e:
-        logger.error(f"[ADMIN {admin_id}] Ошибка проверки пользователя {owner_id}: {e}")
-        await message.answer("❌ Ошибка при проверке пользователя. Попробуйте ещё раз.")
-        return
-
+    user = await resolve_discount_recipient(message.text)
     if not user:
-        await message.answer(
-            f"❌ Пользователь с ID {owner_id} не найден в базе. "
-            f"Проверьте ID или отправьте /cancel для отмены."
-        )
+        await message.answer("Пользователь не найден. Введите Telegram ID или @ник пользователя, который запускал бота.")
         return
 
-    logger.info(f"[ADMIN {admin_id}] Персональный промокод для User ID {owner_id}")
-    await state.update_data(promo_owner_id=owner_id)
+    await state.update_data(promo_owner_id=user.user_id)
     await _finalize_promo_creation(message, state, admin_id)
 
 

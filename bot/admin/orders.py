@@ -932,10 +932,10 @@ async def admin_reject_order(callback: CallbackQuery, bot: Bot, admin_order_serv
     order = await db.get_order(order_id)
 
     try:
-        await bot.send_message(order.user_id, f"❌ <b>Заявка #{order.public_order_number or order.id} отклонена.</b>\n\nПричина: Оплата не подтверждена.\nПо вопросам обратитесь в поддержку.", parse_mode="HTML")
+        if not await publish_procurement_progress(db, bot, order_id):
+            await bot.send_message(order.user_id, f"❌ <b>Заявка #{order.public_order_number or order.id} отклонена.</b>\n\nПричина: Оплата не подтверждена.\nПо вопросам обратитесь в поддержку.", parse_mode="HTML")
     except: pass
 
-    await publish_procurement_progress(db, bot, order_id)
     result_text = f"❌ Заявка #{order.public_order_number or order.id} отклонена."
     reply_markup = InlineKeyboardBuilder().button(text="🔙 К заявкам", callback_data="admin_orders_menu").as_markup()
     try: await callback.message.edit_text(result_text, reply_markup=reply_markup)

@@ -5,15 +5,22 @@ import logging
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
 from bot.admin.main import is_admin
 from bot.admin.states import AdminStates
+from bot.admin.promocodes import resolve_discount_recipient
 from bot.utils.helpers import safe_edit_message, escape_html
 
 logger = logging.getLogger(__name__)
 router = Router()
+
+
+class CouponRecipient(StatesGroup):
+    choosing = State()
+    entering = State()
 
 
 @router.callback_query(F.data == "admin_coupons_menu")
@@ -89,7 +96,7 @@ async def admin_coupon_discount_type(message: Message, state: FSMContext):
     )
 
 
-@router.callback_query(AdminStates.creating_coupon_discount_type)
+@router.callback_query(AdminStates.creating_coupon_discount_type, F.data.in_({"coupon_type_percent", "coupon_type_fixed"}))
 async def admin_coupon_discount_value(callback: CallbackQuery, state: FSMContext):
     """Выбор типа скидки, запрос величины."""
     admin_id = callback.from_user.id
@@ -123,7 +130,7 @@ async def admin_coupon_discount_on(message: Message, state: FSMContext):
     )
 
 
-@router.callback_query(AdminStates.creating_coupon_discount_on)
+@router.callback_query(AdminStates.creating_coupon_discount_on, F.data.in_({"coupon_on_order", "coupon_on_commission"}))
 async def admin_coupon_limits(callback: CallbackQuery, state: FSMContext):
     """Выбор области применения, запрос лимитов."""
     admin_id = callback.from_user.id
@@ -177,12 +184,48 @@ async def admin_coupon_description(message: Message, state: FSMContext):
     await message.answer("Введите описание купона (или отправьте /skip):")
 
 
-@router.message(AdminStates.creating_coupon_description)
-async def admin_coupon_finish(message: Message, state: FSMContext):
-    """Финализация создания купона."""
+@router.message(AdminStates.creating_coupon_description, F.text)
+async def admin_coupon_choose_recipient(message: Message, state: FSMContext):
+    if not await is_admin(message.from_user.id):
+        return
+    await state.update_data(coupon_description=message.text if message.text != "/skip" else None)
+    await state.set_state(CouponRecipient.choosing)
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Одному пользователю", callback_data="coupon_recipient_personal")
+    keyboard.button(text="Всем пользователям", callback_data="coupon_recipient_all")
+    keyboard.adjust(1)
+    await message.answer("Кому выдать купон?", reply_markup=keyboard.as_markup())
+
+
+@router.callback_query(CouponRecipient.choosing, F.data.in_({"coupon_recipient_personal", "coupon_recipient_all"}))
+async def admin_coupon_recipient(callback: CallbackQuery, state: FSMContext):
+    admin_id = callback.from_user.id
+    if not await is_admin(admin_id):
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await callback.answer()
+    if callback.data == "coupon_recipient_all":
+        await _create_coupon(callback.message, state, admin_id, None)
+    else:
+        await state.set_state(CouponRecipient.entering)
+        await safe_edit_message(callback.message, "Введите Telegram ID или @ник получателя.")
+
+
+@router.message(CouponRecipient.entering, F.text, ~F.text.startswith("/"))
+async def admin_coupon_recipient_input(message: Message, state: FSMContext):
     admin_id = message.from_user.id
-    description = message.text if message.text != "/skip" else None
+    if not await is_admin(admin_id):
+        return
+    user = await resolve_discount_recipient(message.text)
+    if not user:
+        await message.answer("Пользователь не найден. Введите Telegram ID или @ник пользователя, который запускал бота.")
+        return
+    await _create_coupon(message, state, admin_id, user.user_id)
+
+
+async def _create_coupon(message: Message, state: FSMContext, admin_id: int, owner_id: int | None):
     data = await state.get_data()
+    description = data.get("coupon_description")
     logger.info(f"[ADMIN {admin_id}] Создание купона в БД")
 
     try:
@@ -196,7 +239,8 @@ async def admin_coupon_finish(message: Message, state: FSMContext):
             min_order_amount=data.get('coupon_min_order_amount', 0),
             valid_days=data.get('coupon_valid_days'),
             created_by=admin_id,
-            description=description
+            description=description,
+            owner_id=owner_id
         )
         logger.info(f"[ADMIN {admin_id}] Купон создан, ID: {coupon_id}")
     except Exception as e:
@@ -205,6 +249,7 @@ async def admin_coupon_finish(message: Message, state: FSMContext):
         await state.clear()
         return
 
+    scope = f"ID {owner_id}" if owner_id is not None else "Все пользователи"
     text = (
         f"✅ Купон создан!\n\n"
         f"Код: <code>{escape_html(data['coupon_code'])}</code>\n"
@@ -214,6 +259,7 @@ async def admin_coupon_finish(message: Message, state: FSMContext):
         f"Лимиты: общий {data.get('coupon_max_uses_total', '∞')}, на пользователя {data.get('coupon_max_uses_per_user', '∞')}\n"
         f"Мин. сумма: {data.get('coupon_min_order_amount', 0)} ₽\n"
         f"Срок: {data.get('coupon_valid_days', 'бессрочно')} дней\n"
+        f"Получатель: {scope}\n"
         f"Описание: {escape_html(description or '—')}"
     )
     keyboard = InlineKeyboardBuilder()
@@ -253,11 +299,13 @@ async def admin_coupon_list(callback: CallbackQuery):
         status = "✅" if coup.is_active else "❌"
         expiry = coup.valid_to[:10] if coup.valid_to else "бессрочно"
         discount_type_str = "%" if coup.discount_type == "percent" else "₽"
+        scope = f"ID {coup.owner_id}" if coup.owner_id is not None else "Все пользователи"
         text += (
             f"{status} <b>{escape_html(coup.code)}</b>\n"
             f"   Скидка: {coup.discount_value}{discount_type_str} на "
             f"{'всю сумму' if coup.discount_on == 'order' else 'комиссию'}\n"
             f"   Использовано: {coup.used_count}/{coup.max_uses_total or '∞'}\n"
+            f"   Получатель: {scope}\n"
             f"   Мин. сумма: {coup.min_order_amount} ₽\n"
             f"   Действует до: {expiry}\n"
             f"   Описание: {escape_html(coup.description or '—')}\n\n"

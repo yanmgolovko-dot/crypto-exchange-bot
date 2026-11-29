@@ -164,8 +164,7 @@ async def procurement_action(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
     current = await db.procurements.get(order.id)
     await _show(callback.message, state, order, current, edit=action not in {"open", "take"})
-    if action == "open" or current["stage"] == READY_STAGE or (stage == 0 and current["stage"] == 1):
-        await publish_procurement_progress(db, callback.bot, order.id, notify=action == "step")
+    await publish_procurement_progress(db, callback.bot, order.id)
 
 
 def _read_amount(stage, text, draft):
@@ -218,5 +217,4 @@ async def procurement_input(message: Message, state: FSMContext):
         await message.answer(str(error))
         return
     await _show(message, state, order, await db.procurements.get(order_id))
-    if stage in {4, 9}:
-        await publish_procurement_progress(db, message.bot, order_id, notify=True)
+    await publish_procurement_progress(db, message.bot, order_id)

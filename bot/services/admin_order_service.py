@@ -37,7 +37,8 @@ class AdminOrderService:
     async def _notify_user_about_completion(self, bot: Bot, order, tx_hash: str):
         """Отправляет клиенту сообщение о завершении заявки с хешем и ссылкой."""
         try:
-            await publish_procurement_progress(self.db, bot, order.id)
+            if await publish_procurement_progress(self.db, bot, order.id):
+                return
         except Exception:
             logger.exception("Не удалось закрыть карточку закупки заявки %s", order.id)
         if not tx_hash or tx_hash == 'N/A':
