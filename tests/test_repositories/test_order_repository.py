@@ -283,6 +283,18 @@ async def test_receipt_and_completion_are_applied_once(db):
     await repo.conn.commit()
 
     assert (await db.finance.get_daily_stats())[0]["fee_earned"] == 300
+    assert await db.finance.mark_staff_payout(order_id, 456)
+    assert not await db.finance.mark_staff_payout(order_id, 789)
+    payout = await db.finance.get_staff_payout(order_id)
+    assert payout[0] == 456
+    assert payout[2] == 10_000
+    stats = await db.finance.get_financial_stats()
+    assert (stats["revenue"], stats["trading_volume"], stats["staff_payouts"]) == (0, 0, 10_000)
+    assert stats["expenses"] == 50
+    assert (await db.finance.get_dashboard_stats())["total_fees"] == 0
+    assert await db.finance.get_daily_stats() == []
+    assert (await repo.get_order(order_id)).tx_hash == tx_hash
+
 
 
 

@@ -84,6 +84,34 @@ class FinanceRepository(BaseRepository):
             cutoffs.get('reporting_financial_records_cutoff', 0),
         )
 
+    async def get_staff_payout(self, order_id: int):
+        async with self.lock:
+            cursor = await self.conn.execute(
+                "SELECT created_by, created_at, amount FROM financial_records "
+                "WHERE order_id = ? AND category = 'staff_payout'",
+                (order_id,),
+            )
+            return await cursor.fetchone()
+
+    @db_retry()
+    async def mark_staff_payout(self, order_id: int, admin_id: int) -> bool:
+        async with self.lock:
+            cursor = await self.conn.execute(
+                """
+                INSERT INTO financial_records
+                    (record_type, category, amount, currency, description, order_id, created_by)
+                SELECT 'expense', 'staff_payout', ROUND(amount_crypto * rate, 2), 'RUB',
+                       'Выплата заработка сотруднику', id, ?
+                FROM exchange_orders
+                WHERE id = ? AND status = 'completed' AND COALESCE(order_type, 'shop') = 'shop'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM financial_records WHERE order_id = ? AND category = 'staff_payout'
+                  )
+                """, (admin_id, order_id, order_id),
+            )
+            await self.conn.commit()
+            return cursor.rowcount == 1
+
     @db_retry()
     async def get_financial_stats(self, days: int = 30) -> Dict[str, Any]:
         """
@@ -98,30 +126,39 @@ class FinanceRepository(BaseRepository):
 
             # Выручка (комиссии)
             cursor = await self.conn.execute("""
-                SELECT SUM(amount) FROM financial_records 
+                SELECT SUM(amount) FROM financial_records AS ledger
                 WHERE record_type = 'income' AND category = 'exchange_fee'
                 AND id > ? AND (order_id IS NULL OR order_id > ?)
-                AND created_at >= ?
+                AND created_at >= ? AND NOT EXISTS (
+                    SELECT 1 FROM financial_records AS payout
+                    WHERE payout.order_id = ledger.order_id AND payout.category = 'staff_payout'
+                )
             """, (record_cutoff, order_cutoff, date_from))
             revenue = (await cursor.fetchone())[0] or 0
             logger.debug(f"Выручка за {days} дней: {revenue}")
 
             # Расходы
             cursor = await self.conn.execute("""
-                SELECT SUM(amount) FROM financial_records 
+                SELECT SUM(amount) FROM financial_records AS ledger
                 WHERE record_type = 'expense'
                 AND id > ? AND (order_id IS NULL OR order_id > ?)
-                AND created_at >= ?
+                AND created_at >= ? AND NOT EXISTS (
+                    SELECT 1 FROM financial_records AS payout
+                    WHERE payout.order_id = ledger.order_id AND payout.category = 'staff_payout'
+                )
             """, (record_cutoff, order_cutoff, date_from))
             expenses = (await cursor.fetchone())[0] or 0
             logger.debug(f"Расходы за {days} дней: {expenses}")
 
             cursor = await self.conn.execute(
                 """
-                SELECT COALESCE(SUM(amount), 0) FROM financial_records
+                SELECT COALESCE(SUM(amount), 0) FROM financial_records AS ledger
                 WHERE record_type = 'expense' AND category = 'network_fee_expense'
                 AND id > ? AND (order_id IS NULL OR order_id > ?)
-                AND created_at >= ?
+                AND created_at >= ? AND NOT EXISTS (
+                    SELECT 1 FROM financial_records AS payout
+                    WHERE payout.order_id = ledger.order_id AND payout.category = 'staff_payout'
+                )
                 """, (record_cutoff, order_cutoff, date_from),
             )
             # The exchange quote already charges the customer for this estimated network fee.
@@ -132,11 +169,27 @@ class FinanceRepository(BaseRepository):
             cursor = await self.conn.execute("""
                 SELECT SUM(amount_rub) FROM exchange_orders 
                 WHERE status = 'completed' AND id > ? AND completed_at >= ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM financial_records AS payout
+                    WHERE payout.order_id = exchange_orders.id AND payout.category = 'staff_payout'
+                )
             """, (order_cutoff, date_from))
             trading_volume = (await cursor.fetchone())[0] or 0
             logger.debug(f"Торговый оборот за {days} дней: {trading_volume}")
 
+            cursor = await self.conn.execute(
+                """
+                SELECT COALESCE(SUM(payout.amount), 0)
+                FROM financial_records AS payout
+                JOIN exchange_orders AS orders ON orders.id = payout.order_id
+                WHERE payout.category = 'staff_payout' AND payout.id > ?
+                  AND orders.id > ? AND orders.completed_at >= ?
+                """, (record_cutoff, order_cutoff, date_from),
+            )
+            staff_payouts = (await cursor.fetchone())[0]
+
             return {
+                'staff_payouts': staff_payouts,
                 'revenue': revenue,
                 'expenses': operating_expenses,
                 'network_expenses': network_expenses,
@@ -189,6 +242,10 @@ class FinanceRepository(BaseRepository):
                 FROM exchange_orders 
                 WHERE status = 'completed' 
                 AND id > ? AND completed_at >= DATE('now', ?)
+                AND NOT EXISTS (
+                    SELECT 1 FROM financial_records AS payout
+                    WHERE payout.order_id = exchange_orders.id AND payout.category = 'staff_payout'
+                )
                 GROUP BY DATE(completed_at)
                 ORDER BY date DESC
             """, (record_cutoff, order_cutoff, f"-{days} days"))
@@ -257,19 +314,25 @@ class FinanceRepository(BaseRepository):
             # Финансы
             cursor = await self.conn.execute("""
                 SELECT SUM(amount_rub) FROM exchange_orders WHERE status = 'completed' AND id > ?
+                AND NOT EXISTS (SELECT 1 FROM financial_records AS payout
+                                WHERE payout.order_id = exchange_orders.id AND payout.category = 'staff_payout')
             """, (order_cutoff,))
             stats['total_volume'] = (await cursor.fetchone())[0] or 0
 
             cursor = await self.conn.execute("""
                 SELECT SUM(amount_rub) FROM exchange_orders 
                 WHERE status = 'completed' AND id > ? AND completed_at >= DATETIME('now', '-1 day')
+                AND NOT EXISTS (SELECT 1 FROM financial_records AS payout
+                                WHERE payout.order_id = exchange_orders.id AND payout.category = 'staff_payout')
             """, (order_cutoff,))
             stats['volume_24h'] = (await cursor.fetchone())[0] or 0
 
             cursor = await self.conn.execute("""
-                SELECT SUM(amount) FROM financial_records
+                SELECT SUM(amount) FROM financial_records AS ledger
                 WHERE record_type = 'income' AND category = 'exchange_fee'
                   AND id > ? AND (order_id IS NULL OR order_id > ?)
+                  AND NOT EXISTS (SELECT 1 FROM financial_records AS payout
+                                  WHERE payout.order_id = ledger.order_id AND payout.category = 'staff_payout')
             """, (record_cutoff, order_cutoff))
             stats['total_fees'] = (await cursor.fetchone())[0] or 0
 

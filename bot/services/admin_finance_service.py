@@ -52,7 +52,7 @@ class AdminFinanceService:
             return stats
         except Exception as e:
             logger.error(f"Ошибка при получении финансовой статистики за {days} дней: {e}", exc_info=True)
-            return {'revenue': 0, 'expenses': 0, 'network_expenses': 0, 'profit': 0, 'trading_volume': 0, 'period_days': days}
+            return {'revenue': 0, 'expenses': 0, 'network_expenses': 0, 'staff_payouts': 0, 'profit': 0, 'trading_volume': 0, 'period_days': days}
 
     async def get_daily_stats(self, days: int) -> List[Dict[str, Any]]:
         """

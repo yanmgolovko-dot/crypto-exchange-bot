@@ -350,7 +350,14 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
         explorer_url = get_explorer_url(order.crypto_type, order.tx_hash)
         if explorer_url: text += f"<a href='{explorer_url}'>👀 Открыть в эксплорере</a>\n"
 
+    payout = await db.finance.get_staff_payout(order_id)
+    if payout:
+        text += f"💼 Выплата сотруднику · {payout[2]:,.2f} ₽ по курсу заявки\n"
+        text += f"Отметил администратор ID {payout[0]} · {payout[1]} UTC\n"
+
     keyboard = InlineKeyboardBuilder()
+    if not payout and order.status == "completed" and order.order_type in (None, "shop"):
+        keyboard.button(text="💼 Отметить выплату сотруднику", callback_data=f"admin_staff_payout_{order.id}")
     if order.status == 'paid':
         if order.order_type == 'p2p_sell':
             keyboard.button(text="✅ Крипта получена, выплатить рубли", callback_data=f"admin_approve_{order.id}")
@@ -371,6 +378,40 @@ async def admin_order_manage(callback: CallbackQuery, bot: Bot):
 
     await callback.message.edit_text(text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
     await callback.answer()
+
+@router.callback_query(F.data.regexp(r"^admin_staff_payout_(?:confirm_)?[0-9]+$"))
+async def admin_staff_payout(callback: CallbackQuery):
+    admin_id = callback.from_user.id
+    if not await is_admin(admin_id):
+        await callback.answer("⛔ Нет доступа", show_alert=True)
+        return
+
+    order_id = int(callback.data.rsplit("_", 1)[1])
+    order = await db.get_order(order_id)
+    if not order or order.status != "completed" or order.order_type not in (None, "shop"):
+        await callback.answer("Заявка недоступна для отметки.", show_alert=True)
+        return
+
+    keyboard = InlineKeyboardBuilder()
+    if callback.data.startswith("admin_staff_payout_confirm_"):
+        if not await db.finance.mark_staff_payout(order_id, admin_id):
+            await callback.answer("Заявка уже отмечена или изменилась.", show_alert=True)
+            return
+        text = "✅ Выплата сотруднику учтена. История заявки сохранена."
+        logger.info("Staff payout marked for order %s by admin %s", order_id, admin_id)
+    else:
+        text = (
+            f"Отметить завершённую заявку #{order.public_order_number or order.id} "
+            f"на {order.amount_crypto:.8f} {html.escape(order.crypto_type)} как выплату сотруднику?\n\n"
+            "Она будет показана отдельно от оборота и комиссии обменника. "
+            "Повторная отправка криптовалюты не выполняется."
+        )
+        keyboard.button(text="Подтвердить отметку", callback_data=f"admin_staff_payout_confirm_{order.id}")
+    keyboard.button(text="К заявке", callback_data=f"admin_order_manage_{order.id}")
+    keyboard.adjust(1)
+    await callback.message.edit_text(text, reply_markup=keyboard.as_markup())
+    await callback.answer()
+
 
 @router.callback_query(F.data.startswith("admin_order_check_"))
 async def admin_order_check(callback: CallbackQuery, bot: Bot):
