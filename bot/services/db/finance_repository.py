@@ -116,14 +116,17 @@ class FinanceRepository(BaseRepository):
             expenses = (await cursor.fetchone())[0] or 0
             logger.debug(f"Расходы за {days} дней: {expenses}")
 
-            # Прибыль (отдельные записи, если ведутся)
-            cursor = await self.conn.execute("""
-                SELECT SUM(amount) FROM financial_records 
-                WHERE record_type = 'profit'
+            cursor = await self.conn.execute(
+                """
+                SELECT COALESCE(SUM(amount), 0) FROM financial_records
+                WHERE record_type = 'expense' AND category = 'network_fee_expense'
                 AND id > ? AND (order_id IS NULL OR order_id > ?)
                 AND created_at >= ?
-            """, (record_cutoff, order_cutoff, date_from))
-            profit = (await cursor.fetchone())[0] or 0
+                """, (record_cutoff, order_cutoff, date_from),
+            )
+            # The exchange quote already charges the customer for this estimated network fee.
+            network_expenses = (await cursor.fetchone())[0]
+            operating_expenses = expenses - network_expenses
 
             # Торговый оборот (сумма выполненных заявок)
             cursor = await self.conn.execute("""
@@ -135,8 +138,9 @@ class FinanceRepository(BaseRepository):
 
             return {
                 'revenue': revenue,
-                'expenses': expenses,
-                'profit': profit,
+                'expenses': operating_expenses,
+                'network_expenses': network_expenses,
+                'profit': revenue - operating_expenses,
                 'trading_volume': trading_volume,
                 'period_days': days
             }
@@ -171,19 +175,23 @@ class FinanceRepository(BaseRepository):
         """
         logger.info(f"Запрос ежедневной статистики за {days} дней")
         async with self.lock:
-            order_cutoff, _ = await self._reporting_cutoffs()
+            order_cutoff, record_cutoff = await self._reporting_cutoffs()
             cursor = await self.conn.execute("""
                 SELECT 
                     DATE(created_at) as date,
                     COUNT(*) as orders_count,
                     SUM(amount_rub) as volume,
-                    SUM(amount_rub * fee_percent / 100) as fee_earned
+                    SUM(COALESCE((
+                        SELECT SUM(amount) FROM financial_records
+                        WHERE order_id = exchange_orders.id AND id > ?
+                          AND record_type = 'income' AND category = 'exchange_fee'
+                    ), 0)) as fee_earned
                 FROM exchange_orders 
                 WHERE status = 'completed' 
                 AND id > ? AND created_at >= DATE('now', ?)
                 GROUP BY DATE(created_at)
                 ORDER BY date DESC
-            """, (order_cutoff, f"-{days} days"))
+            """, (record_cutoff, order_cutoff, f"-{days} days"))
             rows = await cursor.fetchall()
             stats = [
                 {
@@ -205,7 +213,7 @@ class FinanceRepository(BaseRepository):
         """
         logger.info("Запрос статистики для дашборда")
         async with self.lock:
-            order_cutoff, _ = await self._reporting_cutoffs()
+            order_cutoff, record_cutoff = await self._reporting_cutoffs()
             stats = {}
 
             # Пользователи
@@ -259,9 +267,10 @@ class FinanceRepository(BaseRepository):
             stats['volume_24h'] = (await cursor.fetchone())[0] or 0
 
             cursor = await self.conn.execute("""
-                SELECT SUM(amount_rub * fee_percent / 100) FROM exchange_orders 
-                WHERE status = 'completed' AND id > ?
-            """, (order_cutoff,))
+                SELECT SUM(amount) FROM financial_records
+                WHERE record_type = 'income' AND category = 'exchange_fee'
+                  AND id > ? AND (order_id IS NULL OR order_id > ?)
+            """, (record_cutoff, order_cutoff))
             stats['total_fees'] = (await cursor.fetchone())[0] or 0
 
             # Акции и реквизиты

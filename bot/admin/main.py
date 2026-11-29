@@ -11,6 +11,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from datetime import datetime
 
 from bot.services.db import db
+from bot.services.crypto_api import crypto_api
 from bot.config.settings import config
 from bot.utils.helpers import safe_edit_message, escape_html
 
@@ -111,7 +112,7 @@ async def _build_admin_main_text() -> str:
         f"💰 <b>Финансы:</b>\n"
         f"   Оборот: {stats['total_volume']:,.0f} ₽\n"
         f"   За 24ч: {stats['volume_24h']:,.0f} ₽\n"
-        f"   Комиссий: {stats['total_fees']:,.0f} ₽\n\n"
+        f"   Комиссия обменника: {stats['total_fees']:,.0f} ₽\n\n"
         f"🎁 Акций активно: {stats['active_promos']}\n"
         f"💳 Реквизитов активно: {stats['active_bank_details']}\n\n"
         f"⚙️ <b>Текущий режим оплаты:</b> {mode_text}"
@@ -143,21 +144,39 @@ async def admin_dashboard(callback: CallbackQuery):
     text = (
         f"📊 <b>Дашборд обменника</b>\n\n"
         f"<b>За 24 часа:</b>\n"
-        f"   Выручка: {stats_24h['revenue']:,.0f} ₽\n"
-        f"   Расходы: {stats_24h['expenses']:,.0f} ₽\n"
-        f"   Прибыль: {stats_24h['profit']:,.0f} ₽\n"
+        f"   Комиссия обменника: {stats_24h['revenue']:,.0f} ₽\n"
+        f"   Операционные расходы: {stats_24h['expenses']:,.0f} ₽\n"
+        f"   Сетевые расходы по расчёту: {stats_24h['network_expenses']:,.0f} ₽\n"
+        f"   Результат по учёту: {stats_24h['profit']:,.0f} ₽\n"
         f"   Оборот: {stats_24h['trading_volume']:,.0f} ₽\n\n"
         f"<b>За 7 дней:</b>\n"
-        f"   Выручка: {stats_7d['revenue']:,.0f} ₽\n"
-        f"   Расходы: {stats_7d['expenses']:,.0f} ₽\n"
-        f"   Прибыль: {stats_7d['profit']:,.0f} ₽\n"
+        f"   Комиссия обменника: {stats_7d['revenue']:,.0f} ₽\n"
+        f"   Операционные расходы: {stats_7d['expenses']:,.0f} ₽\n"
+        f"   Сетевые расходы по расчёту: {stats_7d['network_expenses']:,.0f} ₽\n"
+        f"   Результат по учёту: {stats_7d['profit']:,.0f} ₽\n"
         f"   Оборот: {stats_7d['trading_volume']:,.0f} ₽\n\n"
         f"<b>За 30 дней:</b>\n"
-        f"   Выручка: {stats_30d['revenue']:,.0f} ₽\n"
-        f"   Расходы: {stats_30d['expenses']:,.0f} ₽\n"
-        f"   Прибыль: {stats_30d['profit']:,.0f} ₽\n"
+        f"   Комиссия обменника: {stats_30d['revenue']:,.0f} ₽\n"
+        f"   Операционные расходы: {stats_30d['expenses']:,.0f} ₽\n"
+        f"   Сетевые расходы по расчёту: {stats_30d['network_expenses']:,.0f} ₽\n"
+        f"   Результат по учёту: {stats_30d['profit']:,.0f} ₽\n"
         f"   Оборот: {stats_30d['trading_volume']:,.0f} ₽\n\n"
     )
+
+    wallets = await db.get_all_wallets()
+    rates = await crypto_api.get_all_prices()
+    balances = {
+        coin: sum(wallet.balance for wallet in wallets if wallet.crypto_type == coin)
+        for coin in ("BTC", "LTC")
+    }
+    text += "<b>Остатки активных кошельков</b>\n"
+    for coin, balance in balances.items():
+        rate = rates.get(coin)
+        value = f" ≈ {balance * rate:,.0f} ₽" if rate else " · курс недоступен"
+        if rate and rates.get("USD"):
+            value += f" · {balance * rate / rates['USD']:,.2f} USDT"
+        text += f"   {balance:.8f} {coin}{value}\n"
+    text += "Оценка по текущему курсу и последним сохранённым балансам.\n\n"
 
     if daily_stats:
         text += "<b>Статистика по дням:</b>\n"

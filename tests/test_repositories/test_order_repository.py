@@ -272,6 +272,12 @@ async def test_receipt_and_completion_are_applied_once(db):
         (order_id,),
     )
     assert [tuple(row) for row in await cursor.fetchall()] == [("exchange_fee", 300), ("network_fee_expense", 40)]
+    await db.finance.add_financial_record("expense", "operational", 50)
+    stats = await db.finance.get_financial_stats()
+    assert (stats["revenue"], stats["network_expenses"], stats["expenses"], stats["profit"]) == (300, 40, 50, 250)
+    assert (await db.finance.get_dashboard_stats())["total_fees"] == 300
+    assert (await db.finance.get_daily_stats())[0]["fee_earned"] == 300
+
 
 
 
