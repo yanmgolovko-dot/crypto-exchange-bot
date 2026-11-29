@@ -178,7 +178,7 @@ class FinanceRepository(BaseRepository):
             order_cutoff, record_cutoff = await self._reporting_cutoffs()
             cursor = await self.conn.execute("""
                 SELECT 
-                    DATE(created_at) as date,
+                    DATE(completed_at) as date,
                     COUNT(*) as orders_count,
                     SUM(amount_rub) as volume,
                     SUM(COALESCE((
@@ -188,8 +188,8 @@ class FinanceRepository(BaseRepository):
                     ), 0)) as fee_earned
                 FROM exchange_orders 
                 WHERE status = 'completed' 
-                AND id > ? AND created_at >= DATE('now', ?)
-                GROUP BY DATE(created_at)
+                AND id > ? AND completed_at >= DATE('now', ?)
+                GROUP BY DATE(completed_at)
                 ORDER BY date DESC
             """, (record_cutoff, order_cutoff, f"-{days} days"))
             rows = await cursor.fetchall()

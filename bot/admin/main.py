@@ -143,19 +143,19 @@ async def admin_dashboard(callback: CallbackQuery):
 
     text = (
         f"📊 <b>Дашборд обменника</b>\n\n"
-        f"<b>За 24 часа:</b>\n"
+        f"<b>Последние 24 часа</b>\n"
         f"   Комиссия обменника: {stats_24h['revenue']:,.0f} ₽\n"
         f"   Операционные расходы: {stats_24h['expenses']:,.0f} ₽\n"
         f"   Сетевые расходы по расчёту: {stats_24h['network_expenses']:,.0f} ₽\n"
         f"   Результат по учёту: {stats_24h['profit']:,.0f} ₽\n"
         f"   Оборот: {stats_24h['trading_volume']:,.0f} ₽\n\n"
-        f"<b>За 7 дней:</b>\n"
+        f"<b>Последние 7 суток</b>\n"
         f"   Комиссия обменника: {stats_7d['revenue']:,.0f} ₽\n"
         f"   Операционные расходы: {stats_7d['expenses']:,.0f} ₽\n"
         f"   Сетевые расходы по расчёту: {stats_7d['network_expenses']:,.0f} ₽\n"
         f"   Результат по учёту: {stats_7d['profit']:,.0f} ₽\n"
         f"   Оборот: {stats_7d['trading_volume']:,.0f} ₽\n\n"
-        f"<b>За 30 дней:</b>\n"
+        f"<b>Последние 30 суток</b>\n"
         f"   Комиссия обменника: {stats_30d['revenue']:,.0f} ₽\n"
         f"   Операционные расходы: {stats_30d['expenses']:,.0f} ₽\n"
         f"   Сетевые расходы по расчёту: {stats_30d['network_expenses']:,.0f} ₽\n"
@@ -176,12 +176,12 @@ async def admin_dashboard(callback: CallbackQuery):
         if rate and rates.get("USD"):
             value += f" · {balance * rate / rates['USD']:,.2f} USDT"
         text += f"   {balance:.8f} {coin}{value}\n"
-    text += "Оценка по текущему курсу и последним сохранённым балансам.\n\n"
+    text += "Оценка сохранённых остатков по текущему курсу. Результат обменов за период показан выше.\n\n"
 
     if daily_stats:
-        text += "<b>Статистика по дням:</b>\n"
+        text += "<b>Завершённые заявки по датам (UTC)</b>\n"
         for day in daily_stats[:5]:
-            text += f"   {day['date']}: {day['orders_count']} заявок, {day['volume']:,.0f} ₽\n"
+            text += f"   {day['date']} · {day['orders_count']} шт. · {day['volume']:,.0f} ₽\n"
 
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="Сбросить отчётность", callback_data="admin_finance_reset")

@@ -276,6 +276,12 @@ async def test_receipt_and_completion_are_applied_once(db):
     stats = await db.finance.get_financial_stats()
     assert (stats["revenue"], stats["network_expenses"], stats["expenses"], stats["profit"]) == (300, 40, 50, 250)
     assert (await db.finance.get_dashboard_stats())["total_fees"] == 300
+    await repo.conn.execute(
+        "UPDATE exchange_orders SET created_at = DATETIME('now', '-20 days') WHERE id = ?",
+        (order_id,),
+    )
+    await repo.conn.commit()
+
     assert (await db.finance.get_daily_stats())[0]["fee_earned"] == 300
 
 
