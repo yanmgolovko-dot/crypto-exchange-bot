@@ -206,6 +206,26 @@ def init_db_sync():
     """)
 
     c.execute("""
+        CREATE TABLE IF NOT EXISTS wallet_fundings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            wallet_id INTEGER NOT NULL REFERENCES exchange_wallets(id),
+            coin TEXT NOT NULL CHECK (coin IN ('BTC', 'LTC')),
+            rub_kopecks INTEGER NOT NULL CHECK (rub_kopecks > 0),
+            usdt_units INTEGER NOT NULL CHECK (usdt_units > 0),
+            bought_units INTEGER NOT NULL CHECK (bought_units >= bybit_debit),
+            bybit_debit INTEGER NOT NULL CHECK (bybit_debit >= kucoin_credit),
+            kucoin_credit INTEGER NOT NULL CHECK (kucoin_credit >= kucoin_debit),
+            kucoin_debit INTEGER NOT NULL CHECK (kucoin_debit >= wallet_credit),
+            wallet_credit INTEGER NOT NULL CHECK (wallet_credit > 0),
+            credited_cost_kopecks INTEGER NOT NULL CHECK (credited_cost_kopecks >= 0),
+            tx_hash TEXT NOT NULL CHECK (length(tx_hash) = 64),
+            created_by INTEGER NOT NULL,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (wallet_id, tx_hash)
+        )
+    """)
+
+    c.execute("""
         CREATE TABLE IF NOT EXISTS crypto_transactions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             order_id INTEGER NOT NULL,
