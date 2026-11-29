@@ -11,11 +11,13 @@ from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.keyboards import help_keyboard
-from bot.utils.helpers import safe_edit_message, escape_html
+from bot.utils.helpers import safe_edit_message
 
 # Настройка логгера для текущего модуля
 logger = logging.getLogger(__name__)
 router = Router()
+SUPPORT_USERNAME = "GrandGaranti"
+SUPPORT_URL = f"https://t.me/{SUPPORT_USERNAME}"
 
 
 @router.message(F.text == "❓ Помощь")
@@ -32,7 +34,7 @@ async def help_menu(message: Message):
         "Выберите интересующий вас вопрос:"
     )
 
-    await message.answer(text, reply_markup=help_keyboard(), parse_mode="HTML")
+    await message.answer(text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
     logger.debug(f"[{user_id}] Отправлено меню помощи с клавиатурой")
 
 
@@ -48,9 +50,7 @@ async def support(message: Message):
     text = (
         "💬 <b>Поддержка</b>\n\n"
         "Если у вас возникли вопросы или проблемы, напишите нам:\n\n"
-        # Используем кликабельные ссылки для удобства пользователей
-        "💬 <a href='https://t.me/arb_p2'>@arb_p2</a>\n"
-        "💬 <a href='https://t.me/BORZZ975'>@BORZZ975</a>\n\n"
+        f"💬 <a href='{SUPPORT_URL}'>@{SUPPORT_USERNAME}</a>\n\n"
         "⏱ Время работы поддержки: 24/7"
     )
 
@@ -134,6 +134,6 @@ async def back_to_help(callback: CallbackQuery):
         "Выберите интересующий вас вопрос:"
     )
     # Заменяем текущее сообщение на меню помощи
-    await safe_edit_message(callback.message, text, reply_markup=help_keyboard(), parse_mode="HTML")
+    await safe_edit_message(callback.message, text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
     logger.debug(f"[{user_id}] Главное меню помощи восстановлено")
     await callback.answer()
