@@ -11,6 +11,7 @@ from .procurement_repository import ProcurementRepository
 from .bank_repository import BankRepository
 from .promo_repository import PromoRepository
 from .finance_repository import FinanceRepository
+from .funds_repository import FundsRepository
 from .settings_repository import SettingsRepository
 from .coupon_repository import CouponRepository
 from .activity_award_repository import ActivityAwardRepository
@@ -41,6 +42,7 @@ class Database:
         self.bank = BankRepository(self._connection)
         self.promo = PromoRepository(self._connection)
         self.finance = FinanceRepository(self._connection)
+        self.funds = FundsRepository(self._connection)
         self.settings = SettingsRepository(self._connection)
         self.coupons = CouponRepository(self._connection)
         self.activity_awards = ActivityAwardRepository(self._connection)

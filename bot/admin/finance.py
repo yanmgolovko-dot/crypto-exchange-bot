@@ -31,6 +31,7 @@ async def admin_finance_menu(callback: CallbackQuery):
     keyboard.button(text="➕ Добавить расход", callback_data="admin_finance_add_expense")
     keyboard.button(text="📋 История операций", callback_data="admin_finance_history")
     keyboard.button(text="🔄 Обновить курсы", callback_data="admin_finance_refresh_rates")
+    keyboard.button(text="Фонды", callback_data="treasury_menu")
     keyboard.button(text="Пополнения кошельков", callback_data="funding_menu")
     keyboard.button(text="Сбросить отчётность", callback_data="admin_finance_reset")
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")

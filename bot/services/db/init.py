@@ -226,6 +226,40 @@ def init_db_sync():
     """)
 
     c.execute("""
+        CREATE TABLE IF NOT EXISTS treasury_funds (
+            code TEXT PRIMARY KEY,
+            share INTEGER NOT NULL,
+            coin TEXT,
+            address TEXT
+        )
+    """)
+    c.executemany("INSERT OR IGNORE INTO treasury_funds (code, share) VALUES (?, ?)", (
+        ("hosting", 20), ("growth", 30), ("operators", 30), ("reserve", 20),
+    ))
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS treasury_accruals (
+            order_id INTEGER NOT NULL,
+            fund_code TEXT NOT NULL REFERENCES treasury_funds(code),
+            kopecks INTEGER NOT NULL,
+            PRIMARY KEY (order_id, fund_code)
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS treasury_payouts (
+            id INTEGER PRIMARY KEY,
+            fund_code TEXT NOT NULL REFERENCES treasury_funds(code),
+            coin TEXT NOT NULL,
+            address TEXT NOT NULL,
+            kopecks INTEGER NOT NULL,
+            coin_units INTEGER NOT NULL,
+            tx_hash TEXT NOT NULL,
+            admin_id INTEGER NOT NULL,
+            recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (coin, tx_hash)
+        )
+    """)
+
+    c.execute("""
         CREATE TABLE IF NOT EXISTS admin_order_queue (
             id INTEGER PRIMARY KEY,
             order_id INTEGER NOT NULL REFERENCES exchange_orders(id) ON DELETE CASCADE,

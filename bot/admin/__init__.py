@@ -3,6 +3,7 @@ from aiogram import Router
 from .main import router as main_router
 from .orders import router as orders_router
 from .finance import router as finance_router
+from .funds import router as funds_router
 from .wallet_funding import router as wallet_funding_router
 from .users import router as users_router
 from .wallets import router as wallets_router
@@ -28,6 +29,7 @@ router.include_router(procurement_router)
 router.include_router(main_router)
 router.include_router(orders_router)
 router.include_router(finance_router)
+router.include_router(funds_router)
 router.include_router(wallet_funding_router)
 router.include_router(users_router)
 router.include_router(wallets_router)
