@@ -11,6 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.services.customer_queue import customer_queue_note
 from bot.services.db import db, Database
 from bot.services.payment_service import PaymentService
 from bot.services.user_service import UserService
@@ -407,10 +408,9 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
                 f"✅ <b>Заявка #{public_number} создана!</b>\n\nОжидайте — администратор пришлёт реквизиты для оплаты.\n\n"
                 f"💰 Сумма: {_fmt_rub(amount_rub)} ₽\n💵 Получите: {_fmt_crypto(amount_crypto)} {coin}\n"
             )
-            await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
-
-        if not payment_info.get("auto"):
             await db.admin_queue.enqueue_details(order_id)
+            text += await customer_queue_note(db, message.from_user.id, order_id)
+            await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
     else:
         text = (
             f"✅ <b>Заявка #{public_number} создана!</b>\n\n"
@@ -419,8 +419,9 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
             f"<code>{escape_html(user_payment_details)}</code>\n\n"
             f"⏳ Ожидайте — администратор пришлёт вам адрес <b>{network}</b> для отправки криптовалюты."
         )
-        await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
         await db.admin_queue.enqueue_details(order_id)
+        text += await customer_queue_note(db, message.from_user.id, order_id)
+        await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
 
     await state.clear()
 
@@ -460,7 +461,11 @@ async def p2p_client_tx_hash_received(message: Message, state: FSMContext, bot: 
         return
     await db.update_order_tx_hash(order_id, tx_hash, admin_id=0)
     await db.update_order_status(order_id, 'paid', admin_comment="Клиент отправил крипту, хеш прикреплён", expected_status='pending')
-    await message.answer(f"✅ Хеш транзакции принят! Заявка #{order.public_order_number} переведена в статус «На проверке».\nОжидайте, администратор проверит поступление средств и переведёт вам рубли.")
+    queue_note = await customer_queue_note(db, message.from_user.id, order_id)
+    await message.answer(
+        f"✅ Хеш транзакции принят! Заявка #{order.public_order_number or order_id} на проверке.{queue_note}",
+        reply_markup=order_info_keyboard(order_id),
+    )
     await state.clear()
 
 

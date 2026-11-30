@@ -16,6 +16,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.exceptions import TelegramBadRequest
 
+from bot.services.customer_queue import customer_queue_note
 from bot.services.db import Database
 from bot.services.crypto_api import CryptoAPI
 from bot.services.crypto_wallets import CryptoWalletManager
@@ -173,7 +174,11 @@ async def process_receipt_document(message: Message, state: FSMContext, bot: Bot
         await message.answer(f"Чек по заявке #{display_number} не принят: заявка уже на проверке или истёк срок. Если вы оплатили, обратитесь в поддержку.")
         await state.clear()
         return
-    await message.answer(f"✅ Чек получен! Заявка #{display_number} на проверке.", reply_markup=order_info_keyboard(order_id))
+    queue_note = await customer_queue_note(db, user_id, order_id)
+    await message.answer(
+        f"✅ Чек получен! Заявка #{display_number} на проверке.{queue_note}",
+        reply_markup=order_info_keyboard(order_id),
+    )
     await state.clear()
 
 

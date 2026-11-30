@@ -7,6 +7,7 @@ from aiogram.types import CallbackQuery, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
+from bot.services.customer_queue import queue_status_text
 from bot.services.db.order_repository import Order
 from bot.services.procurement import customer_progress, needs_procurement
 from bot.utils.helpers import escape_html, safe_edit_message
@@ -38,11 +39,13 @@ async def _order_history(user_id: int):
         return "<b>Мои заявки</b>\n\nЗдесь появятся ваши обмены после создания первой заявки.", None
 
     keyboard = InlineKeyboardBuilder()
+    positions = await db.admin_queue.positions(user_id)
     lines = ["<b>Мои заявки</b>", "Откройте заявку, чтобы посмотреть подробности.", ""]
     for order in orders:
         number = order.public_order_number or order.id
         debit, credit = _order_amounts(order)
-        status = _ORDER_STATUSES.get(order.status, "Статус уточняется")
+        position = positions.get(order.id)
+        status = f"В очереди №{position}" if position else _ORDER_STATUSES.get(order.status, "Статус уточняется")
         lines.append(f"<b>#{number}</b> · {debit} → {credit}\n{status}")
         keyboard.button(text=f"#{number} · {status}", callback_data=f"user_order_details_{order.id}")
     keyboard.adjust(2)
@@ -80,6 +83,9 @@ async def order_details(callback: CallbackQuery):
         f"Отдаёте  <b>{debit}</b>",
         f"Получаете  <b>{credit}</b>",
     ]
+    position = (await db.admin_queue.positions(order.user_id)).get(order.id)
+    if position:
+        lines.extend(["", queue_status_text(position)])
     if progress:
         lines.extend(["", customer_progress(progress["stage"])])
     if order.fulfillment_mode == "express":

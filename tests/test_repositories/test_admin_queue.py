@@ -56,3 +56,27 @@ async def test_manual_details_release_the_queue_until_receipt(db):
     assert await db.orders.update_order_status(second, "cancelled", expected_status="paid")
     head = await db.admin_queue.current()
     assert (head[1], head[2], head[4]) == (first, "review", 1)
+
+
+@pytest.mark.asyncio
+async def test_customer_sees_only_their_own_orders_with_global_positions(db):
+    from bot.services.customer_queue import customer_queue_note
+
+    await db.users.add_or_update_user(101, "buyer", "Buyer")
+    await db.users.add_or_update_user(202, "another", "Another")
+    first = await make_order(db)
+    second = await db.orders.create_order(
+        user_id=202, username="another", crypto_type="BTC", amount_rub=4000,
+        amount_crypto=0.0006, rate=5_000_000, fee_percent=10, crypto_address="test-address",
+    )
+    assert await db.orders.accept_bank_receipt(first, "first.pdf")
+    assert await db.orders.accept_bank_receipt(second, "second.pdf")
+    assert await db.admin_queue.positions(202) == {second: 2}
+    assert "№2" in await customer_queue_note(db, 202, second)
+    assert not await customer_queue_note(db, 202, first)
+
+    assert await db.orders.update_order_status(first, "cancelled", expected_status="paid")
+    assert await db.admin_queue.positions(202) == {second: 1}
+    assert "№1" in await customer_queue_note(db, 202, second)
+    assert await db.orders.update_order_status(second, "cancelled", expected_status="paid")
+    assert await db.admin_queue.positions(202) == {}

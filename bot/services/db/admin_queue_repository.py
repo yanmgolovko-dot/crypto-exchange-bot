@@ -3,6 +3,19 @@
 from .base import BaseRepository
 
 
+_ACTIVE_QUEUE = """
+    FROM admin_order_queue q JOIN exchange_orders o ON o.id = q.order_id
+    WHERE q.closed = 0 AND (
+        (q.phase = 'details' AND o.status = 'pending') OR
+        (q.phase = 'review' AND o.status IN ('paid', 'processing'))
+    )
+"""
+_QUEUE_ORDER = """
+    CASE WHEN q.started = 1 THEN 0 WHEN o.status = 'processing' THEN 1 ELSE 2 END,
+    q.queued_at, q.id
+"""
+
+
 class AdminQueueRepository(BaseRepository):
     async def enqueue_details(self, order_id: int) -> None:
         async with self.lock:
@@ -22,27 +35,39 @@ class AdminQueueRepository(BaseRepository):
 
     async def current(self, *, activate: bool = False):
         async with self.lock:
-            await self.conn.execute("""
-                INSERT INTO admin_order_queue (order_id, phase, queued_at)
-                SELECT id, 'review', COALESCE(paid_at, created_at) FROM exchange_orders
-                WHERE status IN ('paid', 'processing')
-                ON CONFLICT(order_id, phase) DO NOTHING
-            """)
-            cursor = await self.conn.execute("""
+            await self._sync_reviews()
+            cursor = await self.conn.execute(f"""
                 SELECT q.id, q.order_id, q.phase, o.public_order_number, COUNT(*) OVER ()
-                FROM admin_order_queue q JOIN exchange_orders o ON o.id = q.order_id
-                WHERE q.closed = 0 AND (
-                    (q.phase = 'details' AND o.status = 'pending') OR
-                    (q.phase = 'review' AND o.status IN ('paid', 'processing'))
-                )
-                ORDER BY CASE WHEN q.started = 1 THEN 0 WHEN o.status = 'processing' THEN 1 ELSE 2 END,
-                         q.queued_at, q.id LIMIT 1
+                {_ACTIVE_QUEUE}
+                ORDER BY {_QUEUE_ORDER} LIMIT 1
             """)
             row = await cursor.fetchone()
             if activate and row:
                 await self.conn.execute("UPDATE admin_order_queue SET started = 1 WHERE id = ?", (row[0],))
             await self.conn.commit()
             return row
+
+    async def _sync_reviews(self) -> None:
+        await self.conn.execute("""
+            INSERT INTO admin_order_queue (order_id, phase, queued_at)
+            SELECT id, 'review', COALESCE(paid_at, created_at) FROM exchange_orders
+            WHERE status IN ('paid', 'processing')
+            ON CONFLICT(order_id, phase) DO NOTHING
+        """)
+
+    async def positions(self, user_id: int) -> dict[int, int]:
+        async with self.lock:
+            await self._sync_reviews()
+            cursor = await self.conn.execute(f"""
+                WITH ranked AS (
+                    SELECT q.order_id, o.user_id, ROW_NUMBER() OVER (ORDER BY {_QUEUE_ORDER}) AS position
+                    {_ACTIVE_QUEUE}
+                )
+                SELECT order_id, position FROM ranked WHERE user_id = ?
+            """, (user_id,))
+            rows = await cursor.fetchall()
+            await self.conn.commit()
+            return dict((row[0], row[1]) for row in rows)
 
     async def can_work(self, order_id: int, phase: str) -> bool:
         head = await self.current(activate=True)

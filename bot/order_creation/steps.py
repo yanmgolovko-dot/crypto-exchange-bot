@@ -16,6 +16,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from .dto import OrderCreationData
 from .exceptions import ValidationError, StepError
 from .validators import validate_amount_rub, validate_crypto_address_for_type, validate_promo_code_format
+from bot.services.customer_queue import customer_queue_note
 from bot.keyboards import (
     crypto_select_keyboard,
     currency_choice_keyboard,
@@ -583,6 +584,6 @@ class ConfirmationStep(OrderCreationStep):
                 f"(эквивалент {self.data.net_amount:,.0f} ₽)\n\n"
                 + fulfillment_note
             )
-            await callback.message.answer(text, reply_markup=order_info_keyboard(self.data.order_id), parse_mode="HTML")
-
             await db.admin_queue.enqueue_details(self.data.order_id)
+            text += await customer_queue_note(db, self.data.user_id, self.data.order_id)
+            await callback.message.answer(text, reply_markup=order_info_keyboard(self.data.order_id), parse_mode="HTML")
