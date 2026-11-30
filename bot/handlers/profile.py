@@ -2,9 +2,11 @@
 """Обработчики для личного кабинета пользователя."""
 
 import logging
-from datetime import datetime
+import os
+from datetime import datetime, timedelta, timezone
 from aiogram import Router, F
-from aiogram.types import Message, CallbackQuery, BufferedInputFile
+from aiogram.exceptions import TelegramAPIError
+from aiogram.types import Message, CallbackQuery, BufferedInputFile, ChatJoinRequest
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -21,6 +23,8 @@ from bot.utils.qr_generator import generate_qr_bytes
 
 logger = logging.getLogger(__name__)
 router = Router()
+VIP_CHAT_ID = os.getenv("VIP_CHAT_ID", "").strip()
+VIP_MIN_EXCHANGES = 5
 
 
 async def get_user_profile_keyboard(user_id: int):
@@ -45,6 +49,8 @@ async def get_user_profile_keyboard(user_id: int):
     if await is_admin(user_id):
         kb.button(text="👑 Админка", callback_data="user_admin_panel")
 
+    if VIP_CHAT_ID:
+        kb.button(text="💎 Grand Chat", callback_data="user_vip_chat")
     kb.button(text="🔙 Главное меню", callback_data="user_back_main")
 
     layout = [2, 2, 2, 2]
@@ -52,10 +58,60 @@ async def get_user_profile_keyboard(user_id: int):
         layout.append(1)
     if await is_admin(user_id):
         layout.append(1)
+    if VIP_CHAT_ID:
+        layout.append(1)
     layout.append(1)
     kb.adjust(*layout)
 
     return kb.as_markup()
+
+
+@router.callback_query(F.data == "user_vip_chat")
+async def show_vip_chat(callback: CallbackQuery):
+    if not VIP_CHAT_ID or not isinstance(callback.message, Message) or callback.message.chat.type != "private":
+        await callback.answer("Grand Chat доступен в личном кабинете бота.", show_alert=True)
+        return
+    await callback.answer()
+    user_id = callback.from_user.id
+    completed = await db.users.count_vip_exchanges(user_id)
+    if completed < VIP_MIN_EXCHANGES:
+        await callback.message.answer(
+            f"💎 Grand Chat\n\nЗавершённые обмены: {completed} из {VIP_MIN_EXCHANGES}.\n"
+            "После пятого обмена здесь появится приглашение в закрытый чат."
+        )
+        return
+    try:
+        invite = await callback.bot.create_chat_invite_link(
+            chat_id=int(VIP_CHAT_ID), name=f"grand-vip-{user_id}",
+            expire_date=datetime.now(timezone.utc) + timedelta(minutes=30),
+            creates_join_request=True,
+        )
+    except (TelegramAPIError, ValueError):
+        logger.warning("Не удалось создать приглашение Grand Chat", exc_info=True)
+        await callback.message.answer("Приглашение временно недоступно. Попробуйте позже.")
+        return
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Вступить в Grand Chat", url=invite.invite_link)
+    await callback.message.answer(
+        "💎 Ваше приглашение в Grand Chat готово. Оно действует 30 минут. "
+        "Нажмите кнопку и отправьте запрос на вступление.",
+        reply_markup=keyboard.as_markup(),
+    )
+
+
+@router.chat_join_request()
+async def approve_vip_join(request: ChatJoinRequest):
+    invite = request.invite_link
+    if str(request.chat.id) != VIP_CHAT_ID or not invite or invite.creator.id != request.bot.id:
+        return
+    if not (invite.name or "").startswith("grand-vip-"):
+        return
+    user_id = request.from_user.id
+    if invite.name != f"grand-vip-{user_id}" or await db.users.count_vip_exchanges(user_id) < VIP_MIN_EXCHANGES:
+        await request.decline()
+        return
+    await request.approve()
+    await request.bot.revoke_chat_invite_link(request.chat.id, invite.invite_link)
 
 
 def _build_referral_link(bot_username: str, user) -> str:

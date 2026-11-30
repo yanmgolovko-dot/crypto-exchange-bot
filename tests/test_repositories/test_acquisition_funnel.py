@@ -41,6 +41,9 @@ async def test_funnel_counts_unique_users_and_ignores_staff_payouts(db):
         assert await db.orders.accept_bank_receipt(order_id, "test.pdf")
         assert await db.orders.update_order_status(order_id, "completed", expected_status="paid")
     assert await db.finance.mark_staff_payout(order_ids[1], 10)
+    assert await db.users.count_vip_exchanges(101) == 1
+    assert await db.users.count_vip_exchanges(202) == 0
+    assert await db.users.count_vip_exchanges(303) == 0
     assert [tuple(row) for row in await db.users.acquisition_funnel()] == [
         ("grand_chat", 2, 2, 2, 1, 1, 1),
     ]

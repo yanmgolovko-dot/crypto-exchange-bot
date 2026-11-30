@@ -85,7 +85,7 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
     payload = args[1] if len(args) > 1 else ""
     route, source = parse_campaign_link(payload)
     referred_by = None
-    if payload:
+    if payload and not source:
         try:
             referred_by = await _resolve_referrer(args[1])
         except Exception as e:
@@ -100,11 +100,10 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
             referred_by=referred_by,
             bot=message.bot
         )
-        await coupon_service.give_welcome_coupon(user_id)
-
         if is_new and not referred_by and source:
             await db.users.record_acquisition_source(user_id, source)
-            
+
+        await coupon_service.give_welcome_coupon(user_id)
     except Exception as e:
         logger.error(f"[{user_id}] Ошибка при регистрации пользователя: {e}", exc_info=True)
 

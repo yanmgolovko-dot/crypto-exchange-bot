@@ -248,6 +248,18 @@ class UserRepository(BaseRepository):
         return False, None
 
     @db_retry()
+    async def count_vip_exchanges(self, user_id: int) -> int:
+        async with self.lock, self.conn.execute("""
+            SELECT COUNT(*) FROM exchange_orders o
+            WHERE o.user_id = ? AND o.status = 'completed'
+              AND NOT EXISTS (
+                SELECT 1 FROM financial_records f
+                WHERE f.order_id = o.id AND f.category = 'staff_payout'
+              )
+        """, (user_id,)) as cursor:
+            return (await cursor.fetchone())[0]
+
+    @db_retry()
     async def get_user_stats(self, user_id: int) -> Dict[str, Any]:
         async with self.lock:
             cursor = await self.conn.execute("SELECT COUNT(*) FROM exchange_orders WHERE user_id = ?", (user_id,))

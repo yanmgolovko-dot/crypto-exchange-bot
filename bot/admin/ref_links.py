@@ -240,13 +240,14 @@ async def acquisition_stats(callback: CallbackQuery, bot: Bot):
     username = (await bot.get_me()).username
     lines = [
         "<b>Источники рекламы</b>",
+        "Воронка учитывает новых пользователей, впервые запустивших бота по рекламной ссылке.",
         "Для каждой площадки задайте своё имя после src_. Например, для визитки:",
         f"<code>https://t.me/{username}?start=src_card</code>",
         "",
         f"<code>https://t.me/{username}?start=go_ltc_grand_chat</code>",
         "Своя ссылка: /campaign название btc|ltc|buy_usdt|sell_usdt",
         "",
-        "<b>Источник · Старт → Направление → Расчёт → Заявка → Чек или хеш → Обмен</b>",
+        "<b>Источник · Регистрация → Направление → Расчёт → Заявка → Подтверждение → Обмен</b>",
     ]
     rows = await db.users.acquisition_funnel()
     for source, *counts in rows:
