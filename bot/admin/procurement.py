@@ -10,6 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.admin.main import is_admin
 from bot.services.db import db
+from bot.services.admin_queue import allow_queue_action
 from bot.services.db.wallet_funding_repository import WalletFunding
 from bot.services.procurement import READY_STAGE, needs_procurement, publish_procurement_progress
 from bot.services.wallet_funding import parse_units
@@ -110,6 +111,9 @@ async def procurement_action(callback: CallbackQuery, state: FSMContext):
     order = await db.get_order(int(identifier))
     if not order or not needs_procurement(order) or order.status != "paid":
         await callback.answer("Закупка сейчас недоступна.", show_alert=True)
+        return
+
+    if not await allow_queue_action(callback, db, order.id, "review"):
         return
 
     if action == "open":

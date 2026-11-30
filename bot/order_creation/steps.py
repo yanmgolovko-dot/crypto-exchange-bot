@@ -7,7 +7,6 @@ import asyncio
 import logging
 from secrets import token_hex
 from time import monotonic
-from datetime import datetime
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any
 from aiogram.types import Message, CallbackQuery
@@ -25,8 +24,6 @@ from bot.keyboards import (
     receipt_keyboard,
     order_info_keyboard,
     admin_order_keyboard,
-    manual_pending_keyboard,
-    auto_pending_keyboard,
     receipt_received_keyboard,
     main_menu_keyboard,
     coupons_selection_keyboard
@@ -34,7 +31,6 @@ from bot.keyboards import (
 from bot.config.settings import config
 from bot.services.fulfillment import fulfillment_settings
 from bot.services.db.order_repository import ReserveUnavailable
-from bot.admin.main import notify_admins
 import html
 
 logger = logging.getLogger(__name__)
@@ -539,7 +535,6 @@ class ConfirmationStep(OrderCreationStep):
         return None
 
     async def _send_payment_info(self, callback: CallbackQuery, services: Dict[str, Any], express: bool):
-        bot = services['bot']
         db = services['db']
         payment_service = services['payment_service']
 
@@ -579,22 +574,6 @@ class ConfirmationStep(OrderCreationStep):
             )
             await callback.message.answer(text, reply_markup=receipt_keyboard(self.data.order_id), parse_mode="HTML")
 
-            safe_username = html.escape(self.data.username) if self.data.username else 'N/A'
-            safe_address = html.escape(self.data.wallet_address)
-            admin_text = (
-                f"🔔 <b>Новая заявка #{display_order_number}!</b>\n\n"
-                f"Пользователь: @{safe_username} (ID: {self.data.user_id})\n"
-                f"Крипта: {self.data.crypto_type}\n"
-                f"Сумма к оплате: {self.data.gross_amount:,.0f} ₽\n"
-                f"Сумма к получению: {self.data.net_amount:,.0f} ₽ → {self.data.amount_crypto:.8f} {self.data.crypto_type}\n"
-                f"Кошелек: <code>{safe_address}</code>\n"
-                f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-            )
-            if self.data.promo_code: admin_text += f"\nПромокод: {self.data.promo_code} (-{self.data.discount_percent}%)"
-            if express:
-                admin_text += "\n⚡ Быстрый обмен из резерва"
-            await notify_admins(bot, admin_text, reply_markup=auto_pending_keyboard(self.data.order_id))
-
         else:
             text = (
                 f"✅ <b>Заявка #{display_order_number} создана!</b>\n\n"
@@ -606,16 +585,4 @@ class ConfirmationStep(OrderCreationStep):
             )
             await callback.message.answer(text, reply_markup=order_info_keyboard(self.data.order_id), parse_mode="HTML")
 
-            safe_username = html.escape(self.data.username) if self.data.username else 'N/A'
-            safe_address = html.escape(self.data.wallet_address)
-            admin_text = (
-                f"🔔 <b>Новая заявка #{display_order_number} (ручной режим)!</b>\n\n"
-                f"Пользователь: @{safe_username} (ID: {self.data.user_id})\n"
-                f"Крипта: {self.data.crypto_type}\n"
-                f"Сумма к оплате: {self.data.gross_amount:,.0f} ₽\n"
-                f"Сумма к получению: {self.data.net_amount:,.0f} ₽ → {self.data.amount_crypto:.8f} {self.data.crypto_type}\n"
-                f"Кошелек: <code>{safe_address}</code>\n"
-                f"Требуется ввести реквизиты вручную.\n"
-                f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}"
-            )
-            await notify_admins(bot, admin_text, reply_markup=manual_pending_keyboard(self.data.order_id))
+            await db.admin_queue.enqueue_details(self.data.order_id)

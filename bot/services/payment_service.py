@@ -3,18 +3,13 @@
 
 import os
 import logging
-import asyncio
 from typing import Optional, Dict, Any
 
 from aiogram import Bot
-from aiogram.types import FSInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import Database
-from bot.config.settings import config
-from bot.keyboards import receipt_received_keyboard, receipt_keyboard
-
-from bot.services.procurement import needs_procurement
+from bot.keyboards import receipt_keyboard
 
 logger = logging.getLogger(__name__)
 
@@ -35,57 +30,6 @@ class PaymentService:
     async def save_receipt(self, order_id: int, file_path: str) -> bool:
         """Сохраняет чек и переводит ожидающую заявку в paid одним запросом."""
         return await self.db.orders.accept_bank_receipt(order_id, file_path)
-
-    async def notify_admins_about_receipt(
-        self,
-        bot: Bot,
-        order_id: int,
-        user_id: int,
-        username: Optional[str],
-        amount_rub: float,
-        amount_crypto: float,
-        crypto_type: str,
-        crypto_address: str,
-        file_path: str
-    ) -> None:
-        """
-        Отправляет уведомление всем администраторам о получении чека.
-        К сообщению прикрепляется сам чек и клавиатура для подтверждения/отклонения.
-        """
-        logger.info(f"Уведомление администраторов о получении чека по заявке #{order_id}")
-        safe_username = username if username else 'N/A'
-        safe_address = crypto_address
-
-        caption = (
-            f"📎 <b>Получен PDF-чек по заявке #{order_id}!</b>\n\n"
-            f"Пользователь: @{safe_username} (ID: {user_id})\n"
-            f"Сумма к оплате: {amount_rub:,.0f} ₽\n"
-            f"Кошелек: <code>{safe_address}</code>\n"
-            f"Количество: <code>{amount_crypto:.8f} {crypto_type}</code>\n\n"
-            f"Проверьте оплату и подтвердите заявку."
-        )
-
-        order = await self.db.get_order(order_id)
-        if order and order.fulfillment_mode == "express":
-            caption += "\n⚡ Быстрый обмен из резерва"
-
-        for admin_id in config.ADMIN_IDS:
-            for attempt in range(3):  # до 3 попыток при ошибке
-                try:
-                    await bot.send_document(
-                        admin_id,
-                        FSInputFile(file_path),
-                        caption=caption,
-                        reply_markup=receipt_received_keyboard(order_id, procurement=bool(order and needs_procurement(order))),
-                        parse_mode="HTML"
-                    )
-                    logger.info(f"Чек отправлен админу {admin_id}")
-                    break
-                except Exception as e:
-                    if attempt == 2:
-                        logger.error(f"Не удалось отправить чек админу {admin_id} после 3 попыток: {e}")
-                    else:
-                        await asyncio.sleep(2)
 
     async def get_bank_details_for_order(self, payment_mode: str, payment_source: str) -> Dict[str, Any]:
         """

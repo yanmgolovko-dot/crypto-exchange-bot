@@ -15,6 +15,7 @@ from datetime import datetime
 from bot.services.db import db
 from bot.services.crypto_wallets import wallet_manager, CryptoWalletManager
 from bot.services.payment_service import PaymentService
+from bot.services.admin_queue import allow_queue_action
 from bot.services.order_service import OrderService
 from bot.services.admin_order_service import AdminOrderService
 from bot.services.coupon_service import coupon_service
@@ -63,7 +64,13 @@ async def admin_orders_menu(callback: CallbackQuery):
         await callback.answer("⛔ Нет доступа", show_alert=True)
         return
 
+    head = await db.admin_queue.current()
     keyboard = InlineKeyboardBuilder()
+    queue_text = "Очередь пуста."
+    if head:
+        _, order_id, _, number, total = head
+        queue_text = f"Текущая заявка #{number or order_id} · Ожидают {total - 1}"
+        keyboard.button(text=f"Открыть текущую #{number or order_id}", callback_data=f"admin_order_manage_{order_id}")
     keyboard.button(text="⏳ Ожидают оплаты", callback_data="admin_orders_pending")
     keyboard.button(text="💳 На проверке", callback_data="admin_orders_paid")
     keyboard.button(text="✅ Выполненные", callback_data="admin_orders_completed")
@@ -71,10 +78,10 @@ async def admin_orders_menu(callback: CallbackQuery):
     keyboard.button(text="🔍 Найти заявку", callback_data="admin_orders_search")
     keyboard.button(text="🗑 Очистить все заявки", callback_data="admin_orders_clear_all")
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")
-    keyboard.adjust(2, 2, 1, 1)
+    keyboard.adjust(*((1, 2, 2, 1, 1) if head else (2, 2, 1, 1)))
 
     await callback.message.edit_text(
-        "📋 <b>Управление заявками</b>\n\nВыберите категорию:",
+        f"📋 <b>Управление заявками</b>\n\n{queue_text}",
         reply_markup=keyboard.as_markup(),
         parse_mode="HTML"
     )
@@ -598,6 +605,9 @@ async def admin_p2p_address_start(callback: CallbackQuery, state: FSMContext):
         await callback.answer("❌ Заявка недействительна или не в статусе 'pending'.", show_alert=True)
         return
 
+    if not await allow_queue_action(callback, db, order_id, "details"):
+        return
+
     await state.update_data(p2p_order_id=order_id)
     await state.set_state(AdminStates.entering_p2p_wallet_address)
 
@@ -627,6 +637,9 @@ async def admin_p2p_address_finish(message: Message, state: FSMContext, bot: Bot
         await state.clear()
         return
 
+    if not await allow_queue_action(message, db, order_id, "details"):
+        return
+
     kb = InlineKeyboardBuilder()
     kb.button(text="📤 Я оплатил (Ввести хеш)", callback_data=f"p2p_client_confirm_tx_{order.id}")
     
@@ -640,6 +653,7 @@ async def admin_p2p_address_finish(message: Message, state: FSMContext, bot: Bot
         parse_mode="HTML"
     )
 
+    await db.admin_queue.close_details(order.id)
     await message.answer(f"✅ Адрес отправлен клиенту. Ожидайте ввода хеша от клиента.")
     await state.clear()
 
@@ -659,6 +673,9 @@ async def admin_approve_order(
     order = await db.get_order(order_id)
     if not order:
         await callback.answer("❌ Заявка не найдена", show_alert=True)
+        return
+
+    if order.status == "paid" and not await allow_queue_action(callback, db, order_id, "review"):
         return
 
     # ---- ЛОГИКА ДЛЯ P2P SELL ----
@@ -842,6 +859,9 @@ async def admin_start_tx_hash_input(callback: CallbackQuery, state: FSMContext):
         await callback.answer(f"❌ Ввод хеша доступен только для статуса 'processing'.", show_alert=True)
         return
 
+    if not await allow_queue_action(callback, db, order_id, "review"):
+        return
+
     await state.update_data(confirming_order_id=order_id, confirming_admin=admin_id)
     await callback.message.answer(
         f"✏️ <b>Введите хеш транзакции для заявки #{order.public_order_number or order.id}</b>\n\n"
@@ -878,6 +898,9 @@ async def admin_enter_tx_hash(message: Message, state: FSMContext, bot: Bot, adm
     if not order:
         await message.answer("❌ Заявка не найдена.")
         await state.clear()
+        return
+
+    if not await allow_queue_action(message, db, order_id, "review"):
         return
 
     ok, err = await admin_order_service.complete_order_with_tx_hash(order_id, tx_hash, admin_id, bot)
@@ -955,6 +978,9 @@ async def admin_enter_payment_details_start(callback: CallbackQuery, state: FSMC
         await callback.answer("❌ Заявка уже обработана или не ожидает реквизитов.", show_alert=True)
         return
 
+    if not await allow_queue_action(callback, db, order_id, "details"):
+        return
+
     await state.update_data(manual_order_id=order_id)
     await state.set_state(AdminStates.entering_manual_payment_details)
 
@@ -992,12 +1018,16 @@ async def admin_enter_payment_details_finish(
         await state.clear()
         return
 
+    if not await allow_queue_action(message, db, order_id, "details"):
+        return
+
     details = message.text
     await admin_order_service.send_payment_details(order_id, details, order.user_id)
     success = await payment_service.process_manual_payment_details(
         order_id=order_id, details=details, user_id=order.user_id, username=order.username, bot=bot
     )
     if success:
+        await db.admin_queue.close_details(order.id)
         safe_username = html.escape(order.username) if order.username else str(order.user_id)
         await message.answer(f"✅ Реквизиты отправлены пользователю @{safe_username}.")
     else:

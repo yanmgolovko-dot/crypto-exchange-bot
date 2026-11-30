@@ -174,11 +174,6 @@ async def process_receipt_document(message: Message, state: FSMContext, bot: Bot
         await state.clear()
         return
     await message.answer(f"✅ Чек получен! Заявка #{display_number} на проверке.", reply_markup=order_info_keyboard(order_id))
-    await payment_service.notify_admins_about_receipt(
-        bot, order_id, user_id, message.from_user.username,
-        order.amount_rub, order.amount_crypto, order.crypto_type,
-        order.crypto_address, file_path
-    )
     await state.clear()
 
 

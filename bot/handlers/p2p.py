@@ -21,11 +21,8 @@ from bot.keyboards import (
     exchange_menu_keyboard,
     order_info_keyboard,
     receipt_keyboard,
-    manual_pending_keyboard,
-    auto_pending_keyboard,
 )
 from bot.keyboards.inline import coupons_selection_keyboard
-from bot.admin.main import notify_admins
 from bot.utils.helpers import safe_edit_message, escape_html
 
 logger = logging.getLogger(__name__)
@@ -389,7 +386,6 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
 
     order = await db.get_order(order_id)
     public_number = order.public_order_number if order and order.public_order_number else order_id
-    safe_username = escape_html(username) if username else 'N/A'
 
     if action == 'buy':
         payment_mode = await db.get_payment_mode()
@@ -413,13 +409,8 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
             )
             await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
 
-        admin_text = (
-            f"🔔 <b>P2P-покупка #{public_number}</b>\n\n"
-            f"👤 @{safe_username} (ID: {message.from_user.id})\n🪙 {coin} ({network})\n"
-            f"💰 Оплата: {_fmt_rub(amount_rub)} ₽\n💵 Получит: {_fmt_crypto(amount_crypto)} {coin}\n"
-            f"📬 Адрес: <code>{escape_html(crypto_address)}</code>\n💱 Курс: {_fmt_rub(rate)} ₽\n"
-        )
-        await notify_admins(bot, admin_text, reply_markup=(auto_pending_keyboard(order_id) if payment_info.get('auto') else manual_pending_keyboard(order_id)))
+        if not payment_info.get("auto"):
+            await db.admin_queue.enqueue_details(order_id)
     else:
         text = (
             f"✅ <b>Заявка #{public_number} создана!</b>\n\n"
@@ -429,19 +420,7 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
             f"⏳ Ожидайте — администратор пришлёт вам адрес <b>{network}</b> для отправки криптовалюты."
         )
         await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
-        admin_text = (
-            f"🔔 <b>P2P-продажа #{public_number}</b>\n\n"
-            f"👤 @{safe_username} (ID: {message.from_user.id})\n🪙 {coin} ({network})\n"
-            f"💵 Клиент отправит: {_fmt_crypto(amount_crypto)} {coin}\n"
-            f"💰 Клиент получит: {_fmt_rub(amount_rub)} ₽\n"
-            f"📬 Реквизиты клиента: <code>{escape_html(user_payment_details)}</code>\n💱 Курс: {_fmt_rub(rate)} ₽\n\n"
-            f"⚠️ Отправьте клиенту адрес для приёма крипты через кнопку «🏦 Отправить адрес для крипты»."
-        )
-        kb_sell = InlineKeyboardBuilder()
-        kb_sell.button(text="🏦 Отправить адрес для крипты", callback_data=f"admin_p2p_address_{order_id}")
-        kb_sell.button(text="💬 Написать клиенту", callback_data=f"admin_msg_{order_id}")
-        kb_sell.adjust(1)
-        await notify_admins(bot, admin_text, reply_markup=kb_sell.as_markup())
+        await db.admin_queue.enqueue_details(order_id)
 
     await state.clear()
 
@@ -482,11 +461,6 @@ async def p2p_client_tx_hash_received(message: Message, state: FSMContext, bot: 
     await db.update_order_tx_hash(order_id, tx_hash, admin_id=0)
     await db.update_order_status(order_id, 'paid', admin_comment="Клиент отправил крипту, хеш прикреплён", expected_status='pending')
     await message.answer(f"✅ Хеш транзакции принят! Заявка #{order.public_order_number} переведена в статус «На проверке».\nОжидайте, администратор проверит поступление средств и переведёт вам рубли.")
-    explorer_url = _get_explorer_url(order.crypto_type, tx_hash)
-    hash_text = f"🔗 Хеш: <code>{escape_html(tx_hash)}</code>\n"
-    if explorer_url: hash_text += f"<a href='{explorer_url}'>👀 Открыть в эксплорере</a>\n"
-    admin_text = f"🔔 <b>Клиент прислал хеш по заявке #{order.public_order_number} (Продажа)</b>\n\n👤 @{escape_html(order.username or 'N/A')}\n🪙 {order.crypto_type} ({order.network})\n{hash_text}\nПроверьте поступление крипты и подтвердите заявку в разделе «Заявки»."
-    await notify_admins(bot, admin_text)
     await state.clear()
 
 

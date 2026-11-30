@@ -226,6 +226,25 @@ def init_db_sync():
     """)
 
     c.execute("""
+        CREATE TABLE IF NOT EXISTS admin_order_queue (
+            id INTEGER PRIMARY KEY,
+            order_id INTEGER NOT NULL REFERENCES exchange_orders(id) ON DELETE CASCADE,
+            phase TEXT NOT NULL CHECK (phase IN ('details', 'review')),
+            queued_at TEXT NOT NULL,
+            started INTEGER NOT NULL DEFAULT 0,
+            closed INTEGER NOT NULL DEFAULT 0,
+            UNIQUE(order_id, phase)
+        )
+    """)
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS admin_queue_delivery (
+            job_id INTEGER NOT NULL REFERENCES admin_order_queue(id) ON DELETE CASCADE,
+            admin_id INTEGER NOT NULL,
+            PRIMARY KEY (job_id, admin_id)
+        )
+    """)
+
+    c.execute("""
         CREATE TABLE IF NOT EXISTS order_procurements (
             order_id INTEGER PRIMARY KEY REFERENCES exchange_orders(id) ON DELETE CASCADE,
             operator_id INTEGER NOT NULL,

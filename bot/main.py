@@ -36,6 +36,7 @@ from bot.services.crypto_wallets import wallet_manager, CryptoWalletManager
 from bot.services.order_service import OrderService
 from bot.services.payment_service import PaymentService
 from bot.services.user_service import UserService
+from bot.services.admin_queue import run_admin_queue
 from bot.services.admin_order_service import AdminOrderService
 from bot.services.admin_user_service import AdminUserService
 from bot.services.admin_wallet_service import AdminWalletService
@@ -284,6 +285,7 @@ async def main():
 
     asyncio.create_task(reminder_worker(bot, db, payment_service))
     asyncio.create_task(expire_worker(bot, expire_service))
+    queue_worker = asyncio.create_task(run_admin_queue(bot, db))
 
     try:
         print("🟢 Запуск polling с skip_updates=True...")
@@ -293,6 +295,8 @@ async def main():
         print(f"❌ Ошибка в polling: {e}")
         traceback.print_exc()
     finally:
+        queue_worker.cancel()
+        await asyncio.gather(queue_worker, return_exceptions=True)
         await on_shutdown()
 
 if __name__ == "__main__":

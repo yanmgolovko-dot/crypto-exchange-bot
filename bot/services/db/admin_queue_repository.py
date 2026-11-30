@@ -1,0 +1,61 @@
+"""Durable FIFO for admin actions on exchange orders."""
+
+from .base import BaseRepository
+
+
+class AdminQueueRepository(BaseRepository):
+    async def enqueue_details(self, order_id: int) -> None:
+        async with self.lock:
+            await self.conn.execute("""
+                INSERT INTO admin_order_queue (order_id, phase, queued_at)
+                SELECT id, 'details', CURRENT_TIMESTAMP FROM exchange_orders WHERE id = ? AND status = 'pending'
+                ON CONFLICT(order_id, phase) DO NOTHING
+            """, (order_id,))
+            await self.conn.commit()
+
+    async def close_details(self, order_id: int) -> None:
+        async with self.lock:
+            await self.conn.execute("""
+                UPDATE admin_order_queue SET closed = 1 WHERE order_id = ? AND phase = 'details'
+            """, (order_id,))
+            await self.conn.commit()
+
+    async def current(self, *, activate: bool = False):
+        async with self.lock:
+            await self.conn.execute("""
+                INSERT INTO admin_order_queue (order_id, phase, queued_at)
+                SELECT id, 'review', COALESCE(paid_at, created_at) FROM exchange_orders
+                WHERE status IN ('paid', 'processing')
+                ON CONFLICT(order_id, phase) DO NOTHING
+            """)
+            cursor = await self.conn.execute("""
+                SELECT q.id, q.order_id, q.phase, o.public_order_number, COUNT(*) OVER ()
+                FROM admin_order_queue q JOIN exchange_orders o ON o.id = q.order_id
+                WHERE q.closed = 0 AND (
+                    (q.phase = 'details' AND o.status = 'pending') OR
+                    (q.phase = 'review' AND o.status IN ('paid', 'processing'))
+                )
+                ORDER BY CASE WHEN q.started = 1 THEN 0 WHEN o.status = 'processing' THEN 1 ELSE 2 END,
+                         q.queued_at, q.id LIMIT 1
+            """)
+            row = await cursor.fetchone()
+            if activate and row:
+                await self.conn.execute("UPDATE admin_order_queue SET started = 1 WHERE id = ?", (row[0],))
+            await self.conn.commit()
+            return row
+
+    async def can_work(self, order_id: int, phase: str) -> bool:
+        head = await self.current(activate=True)
+        return not head or (head[1] == order_id and head[2] == phase)
+
+    async def deliveries(self, job_id: int) -> set[int]:
+        async with self.lock:
+            cursor = await self.conn.execute("SELECT admin_id FROM admin_queue_delivery WHERE job_id = ?", (job_id,))
+            return {row[0] for row in await cursor.fetchall()}
+
+    async def mark_delivered(self, job_id: int, admin_id: int) -> None:
+        async with self.lock:
+            await self.conn.execute("""
+                INSERT OR IGNORE INTO admin_queue_delivery (job_id, admin_id) VALUES (?, ?)
+            """, (job_id, admin_id))
+            await self.conn.commit()
