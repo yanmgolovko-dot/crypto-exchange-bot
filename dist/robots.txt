@@ -1,0 +1,3 @@
+User-agent: *
+Allow: /
+Sitemap: https://grand-crypto-exchange.sincerechess16.chatgpt.site/sitemap.xml
