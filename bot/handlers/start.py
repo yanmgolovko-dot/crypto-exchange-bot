@@ -3,6 +3,7 @@
 
 import logging
 import re
+from bot.utils.brand import send_screen
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.filters import CommandStart
@@ -32,7 +33,9 @@ def get_mode_selection_keyboard():
     builder = InlineKeyboardBuilder()
     builder.button(text="Купить BTC или LTC", callback_data="mode_shop")
     builder.button(text="Купить или продать · P2P", callback_data="mode_exchange")
-    builder.adjust(1)
+    builder.button(text="Личный кабинет", callback_data="user_back_profile")
+    builder.button(text="Поддержка", url="https://t.me/GrandGaranti")
+    builder.adjust(1, 1, 2)
     return builder.as_markup()
 
 
@@ -121,13 +124,13 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
             return
 
     welcome_text = (
-        f"<b>Обмен криптовалют</b>\n\n"
+        f"🦊 <b>Grand715 · Обмен криптовалют</b>\n\n"
         f"Привет, {escape_html(first_name)}!\n\n"
         "<b>Покупка на кошелёк</b> · BTC, LTC\n"
         "<b>P2P-обмен</b> · покупка и продажа USDT, TRX, BTC и LTC"
     )
 
-    await message.answer(welcome_text, reply_markup=get_mode_selection_keyboard(), parse_mode="HTML")
+    await send_screen(message.bot, message.chat.id, "home", welcome_text, reply_markup=get_mode_selection_keyboard(), parse_mode="HTML")
     logger.info(f"[{user_id}] Отправлено приветственное сообщение с выбором режима")
 
 

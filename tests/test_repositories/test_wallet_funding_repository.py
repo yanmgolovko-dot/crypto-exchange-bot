@@ -36,6 +36,19 @@ def test_input_precision():
 
 
 @pytest.mark.asyncio
+async def test_net_receipt_keeps_all_in_cost_and_prevents_replay(db):
+    wallet = await db.wallets.add_wallet("LTC", "net-wallet", "test-secret")
+    net = 98_000_000
+    funding = WalletFunding(wallet, "LTC", 800_000, 100_000_000, net, net, net,
+                            net, net, "b" * 64, net_only=True)
+    identifier = await db.wallet_fundings.record(funding, 10)
+    stored = await db.wallet_fundings.get(identifier)
+    assert stored["net_only"] == 1
+    assert stored["credited_cost_kopecks"] == 800_000
+    assert await db.wallet_fundings.record(funding, 10) is None
+
+
+@pytest.mark.asyncio
 async def test_purchase_allocation_uses_only_order_volume_and_preserves_batch(db):
     await db.users.add_or_update_user(777, "tester", "Test", "Buyer")
     wallet = await db.wallets.add_wallet("LTC", "purchase-wallet-address", "test-private-key")

@@ -4,6 +4,7 @@
 import logging
 import os
 from datetime import datetime, timedelta, timezone
+from bot.utils.brand import send_screen
 from aiogram import Router, F
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, CallbackQuery, BufferedInputFile, ChatJoinRequest
@@ -122,14 +123,18 @@ def _build_referral_link(bot_username: str, user) -> str:
 @router.message(Command("profile"))
 @router.message(F.text == "👤 Личный кабинет")
 async def cmd_profile(message: Message):
-    user_id = message.from_user.id
+    await show_profile(message, message.from_user)
+
+
+async def show_profile(message, customer):
+    user_id = customer.id
     user = await db.get_user(user_id)
     if not user:
         await db.add_or_update_user(
             user_id=user_id,
-            username=message.from_user.username,
-            first_name=message.from_user.first_name,
-            last_name=message.from_user.last_name
+            username=customer.username,
+            first_name=customer.first_name,
+            last_name=customer.last_name
         )
         user = await db.get_user(user_id)
 
@@ -150,7 +155,7 @@ async def cmd_profile(message: Message):
     partner_balance = partner.balance if partner else 0.0
 
     text = (
-        f"👤 <b>Личный кабинет</b>\n\n"
+        f"🦊 <b>Grand715 · Личный кабинет</b>\n\n"
         f"<b>Информация:</b>\n"
         f"   ID: <code>{user.user_id}</code>\n"
         f"   Имя: {escape_html(user.first_name or 'Не указано')}\n"
@@ -170,7 +175,7 @@ async def cmd_profile(message: Message):
     text += "Выберите раздел:"
 
     kb = await get_user_profile_keyboard(user_id)
-    await message.answer(text, reply_markup=kb, parse_mode="HTML")
+    await send_screen(message.bot, message.chat.id, "profile", text, reply_markup=kb)
 
 
 @router.callback_query(F.data == "user_orders")
@@ -471,7 +476,7 @@ async def user_toggle_notifications(callback: CallbackQuery):
 
 @router.callback_query(F.data == "user_back_profile")
 async def user_back_profile(callback: CallbackQuery):
-    await cmd_profile(callback.message)
+    await show_profile(callback.message, callback.from_user)
     await callback.answer()
 
 

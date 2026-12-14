@@ -64,6 +64,8 @@ async def _show(message, state, order, progress, *, edit=False):
         )
         await state.set_state(ProcurementEntry.entering)
         await state.update_data(procurement_id=order.id, procurement_stage=stage)
+        if stage == 1:
+            keyboard.button(text="Записать готовую закупку", callback_data=f"funding_new_order_{order.id}")
     elif stage == 11:
         prompt = "Выберите кошелёк бота, на который поступила криптовалюта."
         for wallet in await db.get_all_wallets(crypto_type=order.crypto_type):

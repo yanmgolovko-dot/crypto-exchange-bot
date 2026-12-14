@@ -576,6 +576,10 @@ def init_db_sync():
         logger.info("Колонка network_fee_crypto добавлена в exchange_orders")
     except sqlite3.OperationalError:
         logger.debug("Колонка network_fee_crypto уже существует")
+    funding_columns = {column[1] for column in c.execute("PRAGMA table_info(wallet_fundings)")}
+    if "net_only" not in funding_columns:
+        c.execute("ALTER TABLE wallet_fundings ADD COLUMN net_only INTEGER NOT NULL DEFAULT 0")
+
     wallet_columns = {column[1] for column in c.execute("PRAGMA table_info(exchange_wallets)")}
     if "confirmed_reserve_units" not in wallet_columns:
         c.execute("ALTER TABLE exchange_wallets ADD COLUMN confirmed_reserve_units INTEGER NOT NULL DEFAULT 0")

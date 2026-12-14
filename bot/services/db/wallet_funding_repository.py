@@ -20,6 +20,7 @@ class WalletFunding:
     kucoin_debit: int
     wallet_credit: int
     tx_hash: str
+    net_only: bool = False
 
     @property
     def credited_cost(self) -> int:
@@ -46,9 +47,9 @@ class WalletFundingRepository(BaseRepository):
                     INSERT INTO wallet_fundings (
                         wallet_id, coin, rub_kopecks, usdt_units, bought_units, bybit_debit,
                         kucoin_credit, kucoin_debit, wallet_credit, credited_cost_kopecks,
-                        tx_hash, created_by
+                        tx_hash, created_by, net_only
                     )
-                    SELECT id, crypto_type, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                    SELECT id, crypto_type, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     FROM exchange_wallets WHERE id = ? AND crypto_type = ? AND is_active = 1
                     ON CONFLICT(wallet_id, tx_hash) DO NOTHING
                     RETURNING id
@@ -56,7 +57,7 @@ class WalletFundingRepository(BaseRepository):
                     (
                         funding.rub_kopecks, funding.usdt_units, funding.bought_units,
                         funding.bybit_debit, funding.kucoin_credit, funding.kucoin_debit,
-                        funding.wallet_credit, cost, tx_hash, admin_id, funding.wallet_id, funding.coin,
+                        funding.wallet_credit, cost, tx_hash, admin_id, funding.net_only, funding.wallet_id, funding.coin,
                     ),
                 )
                 row = await cursor.fetchone()
@@ -184,7 +185,7 @@ class WalletFundingRepository(BaseRepository):
                 """
                 SELECT id, wallet_id, coin, rub_kopecks, usdt_units, bought_units, bybit_debit,
                        kucoin_credit, kucoin_debit, wallet_credit, credited_cost_kopecks,
-                       tx_hash, created_by, created_at
+                       tx_hash, created_by, created_at, net_only
                 FROM wallet_fundings WHERE id = ?
                 """, (funding_id,),
             )

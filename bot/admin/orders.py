@@ -6,6 +6,7 @@ import os
 import html
 import asyncio
 from typing import Optional
+from bot.utils.brand import send_screen
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.fsm.context import FSMContext
@@ -712,7 +713,7 @@ async def admin_approve_order(
             if explorer_url: user_text += f"<a href='{explorer_url}'>👀 Открыть в эксплорере</a>\n\n"
         user_text += "Спасибо за обмен!"
 
-        try: await bot.send_message(order.user_id, user_text, parse_mode="HTML")
+        try: await send_screen(bot, order.user_id, "done", user_text)
         except Exception as e: logger.error(f"Не удалось уведомить пользователя {order.user_id}: {e}")
 
         await ask_for_review(bot, order.user_id, order_id)
@@ -789,7 +790,7 @@ async def admin_approve_order(
             f"Кошелек: <code>{html.escape(order.crypto_address)}</code>\n"
             f"TX Hash: <code>{html.escape(tx_hash_str)}</code>\n"
         )
-        try: await bot.send_message(order.user_id, user_text, parse_mode="HTML", disable_web_page_preview=True)
+        try: await send_screen(bot, order.user_id, "done", user_text)
         except: pass
         
         await ask_for_review(bot, order.user_id, order_id)
@@ -925,7 +926,7 @@ async def admin_enter_tx_hash(message: Message, state: FSMContext, bot: Bot, adm
     )
     if explorer_url: user_text += f"🔗 <a href='{explorer_url}'>Отследить транзакцию</a>"
 
-    try: await bot.send_message(order.user_id, user_text, parse_mode="HTML", disable_web_page_preview=True)
+    try: await send_screen(bot, order.user_id, "done", user_text)
     except: pass
 
     await ask_for_review(bot, order.user_id, order_id)

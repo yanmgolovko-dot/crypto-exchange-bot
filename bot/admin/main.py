@@ -71,6 +71,7 @@ async def send_receipt(chat_id, file_path, caption, bot: Bot):
 def admin_main_keyboard():
     """Главная клавиатура админ-панели."""
     keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="＋ Закупка", callback_data="funding_start")
     keyboard.button(text="📋 Заявки", callback_data="admin_orders_menu")
     keyboard.button(text="💰 Финансы", callback_data="admin_finance_menu")
     keyboard.button(text="💳 Реквизиты", callback_data="admin_bank_menu") # <-- ДОБАВЛЕНА КНОПКА

@@ -9,6 +9,7 @@ from secrets import token_hex
 from time import monotonic
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any
+from bot.utils.brand import send_screen
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -277,11 +278,11 @@ class PromoOrCouponStep(OrderCreationStep):
         if valid_coupons:
             text = f"🎁 <b>У вас есть купоны!</b>\n\nВыберите купон для скидки или пропустите этот шаг.\n\nСумма покупки без комиссии: {order_amount:,.0f} ₽"
             keyboard = coupons_selection_keyboard(valid_coupons, skip_cb="skip_promo_or_coupon")
-            await message.answer(preview + text, reply_markup=keyboard, parse_mode="HTML")
+            await send_screen(message.bot, message.chat.id, "amount", preview + text, reply_markup=keyboard, parse_mode="HTML")
         else:
             text = f"🎁 <b>Промокод или купон</b>\n\nЕсли у вас есть промокод или купон, введите его ниже.\nИли нажмите «Пропустить», чтобы продолжить без скидки."
             keyboard = InlineKeyboardBuilder().button(text="⏩ Пропустить", callback_data="skip_promo_or_coupon").button(text="🔙 Назад", callback_data="back_to_amount").as_markup()
-            await message.answer(preview + text, reply_markup=keyboard, parse_mode="HTML")
+            await send_screen(message.bot, message.chat.id, "amount", preview + text, reply_markup=keyboard, parse_mode="HTML")
         await db.users.record_acquisition_step(self.data.user_id, "quote")
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:

@@ -53,12 +53,21 @@ def _keyboard(back: bool = False):
 
 
 def _draft(data: dict) -> WalletFunding:
-    return WalletFunding(**{field: data[field] for field in WalletFunding.__dataclass_fields__})
+    return WalletFunding(**{field: data[field] for field in WalletFunding.__dataclass_fields__ if field in data})
 
 
 def _summary(funding: WalletFunding) -> str:
     coin = funding.coin
     unit_cost = round(Decimal(funding.credited_cost).scaleb(8) / funding.wallet_credit)
+    if funding.net_only:
+        return (
+            f"Кошелёк #{funding.wallet_id} · {coin}\n"
+            f"Потрачено: {_money(funding.rub_kopecks)} · {Decimal(funding.usdt_units).scaleb(-6):f} USDT\n"
+            f"Поступило: {_coins(funding.wallet_credit)} {coin}\n"
+            f"Курс закупки USDT: {_money(round(Decimal(funding.rub_kopecks) * 1_000_000 / funding.usdt_units))}\n"
+            f"Себестоимость 1 {coin}: {_money(unit_cost)} с учётом комиссий\n"
+            f"Хеш: <code>{escape_html(funding.tx_hash)}</code>"
+        )
     return (
         f"Кошелёк бота #{funding.wallet_id} · {coin}\n"
         f"Закуплено: {_coins(funding.bought_units)} {coin} за {_money(funding.rub_kopecks)}\n"
@@ -76,6 +85,11 @@ def _summary(funding: WalletFunding) -> str:
 
 
 def _prompt(data: dict) -> str:
+    if data["step"] == 0:
+        return ("<b>Закупка · " + data["coin"] + "</b>\n\nВведите три числа через пробел: "
+                "рубли за всю партию, потраченные USDT и фактическое поступление на кошелёк после комиссий.\n"
+                "Пример: <code>8000 100 0,98</code>\n\nДля детализации переводов введите "
+                "рубли / USDT / купленные монеты до вывода.")
     title, labels, example, _ = _STEPS[data["step"]]
     example_line = f"\nПример: <code>{example}</code>" if example else ""
     return f"<b>{title} · {data['coin']}</b>\n\n{labels}{example_line}"
@@ -93,7 +107,7 @@ async def funding_menu(callback: CallbackQuery, state: FSMContext):
     lines = ["<b>Пополнения кошельков</b>"]
     for coin, credit, cost, bybit_fee, kucoin_fee in await db.wallet_fundings.totals():
         lines.append(f"\n{coin}: поступило {_coins(credit)} · закупочная стоимость {_money(cost)}")
-        lines.append(f"Комиссии: Bybit {_coins(bybit_fee)} · KuCoin {_coins(kucoin_fee)} {coin}")
+        lines.append(f"Комиссии по детализированным переводам: Bybit {_coins(bybit_fee)} · KuCoin {_coins(kucoin_fee)} {coin}")
     rows = await db.wallet_fundings.list_recent()
     if rows:
         lines.append("\nПоследние записи")
@@ -235,7 +249,19 @@ async def funding_input(message: Message, state: FSMContext):
     data = await state.get_data()
     step = data["step"]
     try:
+        if step == 0 and "/" not in message.text:
+            parts = message.text.split()
+            if len(parts) != 3:
+                raise ValueError("Введите рубли, USDT и поступившие монеты через пробел.")
+            credit = parse_units(parts[2], 8)
+            data.update(rub_kopecks=parse_units(parts[0], 2), usdt_units=parse_units(parts[1], 6),
+                        bought_units=credit, bybit_debit=credit, kucoin_credit=credit,
+                        kucoin_debit=credit, wallet_credit=credit, net_only=True, step=3)
+            await state.set_data(data)
+            await message.answer(_prompt(data), reply_markup=_keyboard(back=True).as_markup(), parse_mode="HTML")
+            return
         if step < 3:
+            data["net_only"] = False
             fields = _STEPS[step][3]
             values = message.text.split("/")
             if len(values) != len(fields):
@@ -272,7 +298,7 @@ async def funding_back(callback: CallbackQuery, state: FSMContext):
         return
     data = await state.get_data()
     if data.pop("token", None) is None:
-        data["step"] = max(data["step"] - 1, 0)
+        data["step"] = 0 if data.get("net_only") else max(data["step"] - 1, 0)
     await state.set_data(data)
     await safe_edit_message(callback.message, _prompt(data),
                             reply_markup=_keyboard(back=data["step"] > 0).as_markup(), parse_mode="HTML")

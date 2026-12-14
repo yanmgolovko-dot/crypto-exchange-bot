@@ -6,6 +6,7 @@
 """
 
 import logging
+from bot.utils.brand import send_screen
 from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -30,11 +31,11 @@ async def help_menu(message: Message):
     logger.info(f"[{user_id}] Пользователь открыл раздел помощи")
 
     text = (
-        "❓ <b>Раздел помощи</b>\n\n"
+        "🦊 <b>Grand715 · Помощь</b>\n\n"
         "Выберите интересующий вас вопрос:"
     )
 
-    await message.answer(text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
+    await send_screen(message.bot, message.chat.id, "help", text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
     logger.debug(f"[{user_id}] Отправлено меню помощи с клавиатурой")
 
 
@@ -54,7 +55,7 @@ async def support(message: Message):
         "⏱ Время работы поддержки: 24/7"
     )
 
-    await message.answer(text, parse_mode="HTML")
+    await send_screen(message.bot, message.chat.id, "help", text)
     logger.debug(f"[{user_id}] Отправлены контакты поддержки")
 
 

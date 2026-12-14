@@ -8,6 +8,7 @@ import logging
 import os
 import sys
 from datetime import datetime
+from bot.utils.brand import send_screen
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command, BaseFilter
@@ -175,7 +176,7 @@ async def process_receipt_document(message: Message, state: FSMContext, bot: Bot
         await state.clear()
         return
     queue_note = await customer_queue_note(db, user_id, order_id)
-    await message.answer(
+    await send_screen(message.bot, message.chat.id, "check",
         f"✅ Чек получен! Заявка #{display_number} на проверке.{queue_note}",
         reply_markup=order_info_keyboard(order_id),
     )

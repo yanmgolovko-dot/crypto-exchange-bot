@@ -18,6 +18,13 @@ async def safe_edit_message(
     Возвращает True, если сообщение было изменено, иначе False.
     """
     try:
+        if message.animation:
+            if len(text) <= 1024:
+                await message.edit_caption(caption=text, reply_markup=reply_markup, parse_mode=parse_mode)
+            else:
+                await message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)
+                await message.edit_reply_markup(reply_markup=None)
+            return True
         # Проверяем, нужно ли редактировать
         if message.text != text or message.reply_markup != reply_markup:
             await message.edit_text(
