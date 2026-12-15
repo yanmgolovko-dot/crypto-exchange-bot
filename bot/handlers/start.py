@@ -9,6 +9,7 @@ from aiogram.filters import CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.utils.cards import card, replace_card
 from bot.services.user_service import UserService
 from bot.services.acquisition import SHOP_ROUTES, parse_campaign_link
 from bot.services.coupon_service import coupon_service
@@ -23,17 +24,38 @@ _LEGACY_REF_RE = re.compile(r"^ref(\d+)$", re.IGNORECASE)
 
 P2P_DISABLED_TEXT = (
     "⏸ <b>Обмен временно приостановлен</b>\n\n"
-    "Приносим извинения за неудобства. Попробуйте позже.\n\n"
-    "💡 Пока что можно пользоваться режимом 🛒 <b>Шоп</b> — быстрая покупка BTC/LTC на ваш кошелёк."
+    "Приносим извинения за неудобства. Попробуй позже.\n\n"
+    "Ты можешь купить BTC или LTC на кошелёк."
 )
 
 
-def get_mode_selection_keyboard():
+def get_mode_selection_keyboard(*, private=False):
     builder = InlineKeyboardBuilder()
     builder.button(text="Купить BTC или LTC", callback_data="mode_shop")
     builder.button(text="Купить или продать · P2P", callback_data="mode_exchange")
-    builder.adjust(1)
-    return builder.as_markup()
+    if private:
+        from .profile import VIP_CHAT_ID
+
+        builder.button(text="📋 Мои заявки", callback_data="user_order_history")
+        builder.button(text="👤 Мой кабинет", callback_data="user_back_profile")
+        if VIP_CHAT_ID:
+            builder.button(text="💎 Grand Chat", callback_data="user_vip_chat")
+        builder.button(text="💬 Поддержка", callback_data="grand_help")
+    return builder.adjust(1, 1, 2, 2).as_markup()
+
+
+async def show_home(message: Message, first_name: str, *, edit=False):
+    text = (
+        f"<b>{escape_html(first_name)}, привет! На связи Лис 🦊</b>\n\n"
+        "Выбирай, что делаем сегодня.\n\n"
+        "<b>На кошелёк</b> · покупка BTC и LTC\n"
+        "<b>P2P</b> · покупка и продажа USDT, TRX, BTC и LTC"
+    )
+    keyboard = get_mode_selection_keyboard(private=message.chat.type == "private")
+    if edit:
+        await replace_card(message, "home", text, reply_markup=keyboard)
+    else:
+        await card(message, "home", text, reply_markup=keyboard)
 
 
 async def _resolve_referrer(payload: str):
@@ -120,14 +142,7 @@ async def cmd_start(message: Message, state: FSMContext, user_service: UserServi
         if await show_p2p_direction(message, state, action, coin.upper()):
             return
 
-    welcome_text = (
-        f"<b>Обмен криптовалют</b>\n\n"
-        f"Привет, {escape_html(first_name)}!\n\n"
-        "<b>Покупка на кошелёк</b> · BTC, LTC\n"
-        "<b>P2P-обмен</b> · покупка и продажа USDT, TRX, BTC и LTC"
-    )
-
-    await message.answer(welcome_text, reply_markup=get_mode_selection_keyboard(), parse_mode="HTML")
+    await show_home(message, first_name)
     logger.info(f"[{user_id}] Отправлено приветственное сообщение с выбором режима")
 
 
@@ -138,8 +153,8 @@ async def select_shop_mode(callback: CallbackQuery):
     except Exception:
         pass
 
-    await callback.message.answer(
-        "<b>Покупка на кошелёк</b>\nBTC и LTC",
+    await card(callback.message, "coin",
+        "<b>Что отправить на кошелёк?</b>\nВыбери BTC или LTC на клавиатуре внизу.",
         reply_markup=main_menu_keyboard(),
         parse_mode="HTML"
     )
@@ -158,15 +173,15 @@ async def select_exchange_mode(callback: CallbackQuery):
         await callback.message.answer(
             P2P_DISABLED_TEXT,
             reply_markup=InlineKeyboardBuilder()
-                .button(text="🛒 Перейти в Шоп", callback_data="mode_shop")
+                .button(text="Купить BTC или LTC", callback_data="mode_shop")
                 .as_markup(),
             parse_mode="HTML"
         )
         await callback.answer()
         return
 
-    await callback.message.answer(
-        "<b>P2P-обмен</b>\nПокупка и продажа USDT, TRX, BTC и LTC",
+    await card(callback.message, "p2p",
+        "<b>Покупаешь или продаёшь?</b>\nВыбери направление внизу, затем монету · USDT, TRX, BTC или LTC.",
         reply_markup=exchange_menu_keyboard(),
         parse_mode="HTML"
     )
@@ -175,12 +190,7 @@ async def select_exchange_mode(callback: CallbackQuery):
 
 @router.message(F.text == "🔄 Сменить режим")
 async def change_mode_handler(message: Message):
-    text = (
-        "Выберите нужный режим:\n\n"
-        "🛒 <b>Шоп</b> — покупка криптовалюты (BTC, LTC)\n"
-        "🔄 <b>Обмен</b> — покупка/продажа на биржу (USDT, TRX, BTC, LTC)"
-    )
-    await message.answer(text, reply_markup=get_mode_selection_keyboard(), parse_mode="HTML")
+    await show_home(message, message.from_user.first_name)
 
 
 @router.message(F.text == "🔴 Купить (Обмен)")
@@ -188,8 +198,8 @@ async def exchange_buy_start(message: Message):
     if not await _is_p2p_enabled():
         await message.answer(P2P_DISABLED_TEXT, parse_mode="HTML")
         return
-    await message.answer(
-        "Выберите валюту, которую хотите <b>купить</b>:",
+    await card(message, "p2p",
+        "Какую монету хочешь <b>купить</b>?",
         reply_markup=exchange_crypto_select_keyboard("buy"),
         parse_mode="HTML"
     )
@@ -200,8 +210,8 @@ async def exchange_sell_start(message: Message):
     if not await _is_p2p_enabled():
         await message.answer(P2P_DISABLED_TEXT, parse_mode="HTML")
         return
-    await message.answer(
-        "Выберите валюту, которую хотите <b>продать</b>:",
+    await card(message, "p2p",
+        "Какую монету хочешь <b>продать</b>?",
         reply_markup=exchange_crypto_select_keyboard("sell"),
         parse_mode="HTML"
     )

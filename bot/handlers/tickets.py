@@ -9,10 +9,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.services.ticket_service import ticket_service
-from bot.keyboards import main_menu_keyboard
 from bot.admin.main import notify_admins
 from bot.config.settings import config
-from bot.utils.helpers import safe_edit_message, escape_html
+from bot.utils.cards import card, replace_card
+from bot.utils.helpers import escape_html
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -70,8 +70,8 @@ async def support_entry(message: Message, state: FSMContext):
             kb.button(text="❌ Завершить диалог", callback_data=f"ticket_exit_dialog_{ticket_id}")
             kb.button(text="◀️ В меню поддержки", callback_data="support_entry")
             kb.adjust(1)
-            await message.answer(
-                "У вас есть открытый диалог. Что хотите сделать?",
+            await card(message, "help",
+                "Есть открытый диалог. Что хочешь сделать?",
                 reply_markup=kb.as_markup()
             )
             return
@@ -81,8 +81,8 @@ async def support_entry(message: Message, state: FSMContext):
     kb.button(text="❓ Часто задаваемые вопросы", callback_data="ticket_faq")
     kb.button(text="🏠 Главное меню", callback_data="ticket_back_main")
     kb.adjust(1)
-    await message.answer(
-        "🆘 <b>Поддержка</b>\n\nВыберите действие:",
+    await card(message, "help",
+        "🆘 <b>Поддержка</b>\n\nВыбери действие:",
         reply_markup=kb.as_markup(),
         parse_mode="HTML"
     )
@@ -100,28 +100,28 @@ async def ticket_faq(callback: CallbackQuery):
     text = (
         "❓ <b>Часто задаваемые вопросы</b>\n\n"
         "• <b>Как создать обращение?</b>\n"
-        "  Нажмите «Создать новый тикет» и следуйте инструкциям.\n\n"
+        "  Нажми «Создать новый тикет» и следуй инструкциям.\n\n"
         "• <b>Как прикрепить файл?</b>\n"
-        "  Во время диалога просто отправьте файл (PDF, изображение).\n\n"
+        "  Во время диалога просто отправь файл (PDF, изображение).\n\n"
         "• <b>Как закрыть тикет?</b>\n"
         "  В просмотре тикета есть кнопка «Закрыть тикет».\n\n"
         "• <b>Как посмотреть историю обращений?</b>\n"
-        "  В меню поддержки выберите «Мои обращения».\n\n"
+        "  В меню поддержки выбери «Мои обращения».\n\n"
         "• <b>Как продолжить диалог?</b>\n"
-        "  Если у вас есть открытый тикет, при входе в поддержку появится предложение продолжить."
+        "  Если есть открытый тикет, при входе в поддержку появится предложение продолжить."
     )
     kb = InlineKeyboardBuilder()
     kb.button(text="◀️ Назад", callback_data="support_entry")
-    await safe_edit_message(callback.message, text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await replace_card(callback.message, "help", text, reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
 @router.callback_query(F.data == "ticket_new")
 async def ticket_new_from_menu(callback: CallbackQuery, state: FSMContext):
     await state.set_state(TicketStates.waiting_for_subject)
-    await safe_edit_message(
-        callback.message,
-        "📝 Опишите кратко ваш вопрос (тему) или отправьте /skip, чтобы пропустить:"
+    await replace_card(
+        callback.message, "help",
+        "📝 Напиши тему обращения (тему) или отправь /skip, чтобы пропустить:"
     )
     await callback.answer()
 
@@ -132,7 +132,7 @@ async def ticket_subject_received(message: Message, state: FSMContext):
     await state.update_data(subject=subject)
     await state.set_state(TicketStates.waiting_for_first_message)
     await message.answer(
-        "✏️ Теперь напишите ваше сообщение подробно. Администратор ответит вам в ближайшее время."
+        "✏️ Теперь опиши, что произошло. Администратор ответит вам в ближайшее время."
     )
 
 
@@ -146,10 +146,10 @@ async def ticket_first_message(message: Message, state: FSMContext):
     await ticket_service.add_message(ticket_id, user_id, False, first_msg)
     await state.set_state(TicketStates.in_dialog)
     await state.update_data(active_ticket_id=ticket_id)
-    await message.answer(
-        f"✅ Ваше обращение #{ticket_id} создано. Теперь вы можете просто писать сообщения, "
+    await card(message, "help",
+        f"✅ Ваше обращение #{ticket_id} создано. Теперь можешь писать сообщения, "
         f"они будут отправляться в этот тикет.\n"
-        f"Для выхода из диалога используйте /cancel или кнопку «❌ Завершить диалог».",
+        f"Для выхода из диалога используй /cancel или кнопку «❌ Завершить диалог».",
         reply_markup=InlineKeyboardBuilder().button(
             text="❌ Завершить диалог",
             callback_data=f"ticket_exit_dialog_{ticket_id}"
@@ -171,32 +171,31 @@ async def ticket_list(callback: CallbackQuery):
     user_id = callback.from_user.id
     tickets = await ticket_service.get_user_tickets(user_id)
     if not tickets:
-        await safe_edit_message(
-            callback.message,
-            "📭 У вас пока нет обращений.\n\nХотите создать новое?",
+        await replace_card(
+            callback.message, "help",
+            "📭 Пока нет обращений.\n\nХочешь создать новое?",
             reply_markup=InlineKeyboardBuilder().button(
                 text="➕ Создать тикет", callback_data="ticket_new"
             ).as_markup()
         )
         await callback.answer()
         return
-    text = "📋 <b>Ваши обращения в поддержку:</b>\n\n"
+    text = "📋 <b>Мои обращения в поддержку:</b>\n\n"
     kb = tickets_list_keyboard(tickets)
-    await safe_edit_message(callback.message, text, reply_markup=kb, parse_mode="HTML")
+    await replace_card(callback.message, "help", text, reply_markup=kb, parse_mode="HTML")
     await callback.answer()
 
 
 @router.callback_query(F.data.startswith("ticket_view_"))
 async def ticket_view_callback(callback: CallbackQuery, state: FSMContext):
     ticket_id = int(callback.data.split("_")[2])
-    await show_ticket(callback.message, ticket_id, state, edit=True)
+    await show_ticket(callback.message, ticket_id, state, user_id=callback.from_user.id, edit=True)
     await callback.answer()
 
 
-async def show_ticket(message: Message, ticket_id: int, state: FSMContext, edit: bool = False):
-    user_id = message.from_user.id if isinstance(message, Message) else message.chat.id
+async def show_ticket(message: Message, ticket_id: int, state: FSMContext, *, user_id: int, edit: bool = False):
     ticket = await ticket_service.get_ticket(ticket_id)
-    if not ticket or ticket.user_id != user_id:
+    if message.chat.type != "private" or not ticket or ticket.user_id != user_id:
         await message.answer("❌ Тикет не найден или доступ запрещён.")
         return
     if ticket.status == 'open':
@@ -215,8 +214,8 @@ async def show_ticket(message: Message, ticket_id: int, state: FSMContext, edit:
         file_info = " 📎 (файл)" if msg.file_path else ""
         text += f"<b>{sender}</b> [{time_str}]:{file_info}\n{escape_html(msg.message)}\n\n"
     if edit:
-        await safe_edit_message(
-            message, text,
+        await replace_card(
+            message, "help", text,
             reply_markup=ticket_user_keyboard(ticket_id, in_dialog) if ticket.status == 'open' else None,
             parse_mode="HTML"
         )
@@ -241,10 +240,10 @@ async def ticket_reply_start(callback: CallbackQuery, state: FSMContext):
         return
     await state.set_state(TicketStates.in_dialog)
     await state.update_data(active_ticket_id=ticket_id)
-    await safe_edit_message(
-        callback.message,
-        f"💬 Вы вошли в диалог по тикету #{ticket_id}. Все ваши сообщения будут отправляться сюда.\n"
-        "Для выхода используйте /cancel или кнопку ниже.",
+    await replace_card(
+        callback.message, "help",
+        f"💬 Режим диалога в диалог по тикету #{ticket_id}. Все твои сообщения будут отправляться сюда.\n"
+        "Для выхода используй /cancel или кнопку ниже.",
         reply_markup=InlineKeyboardBuilder().button(
             text="❌ Завершить диалог",
             callback_data=f"ticket_exit_dialog_{ticket_id}"
@@ -257,9 +256,9 @@ async def ticket_reply_start(callback: CallbackQuery, state: FSMContext):
 async def ticket_exit_dialog(callback: CallbackQuery, state: FSMContext):
     ticket_id = int(callback.data.split("_")[3])
     await state.clear()
-    await safe_edit_message(
-        callback.message,
-        f"✅ Вы вышли из диалога по тикету #{ticket_id}. Чтобы продолжить общение, откройте тикет.",
+    await replace_card(
+        callback.message, "help",
+        f"✅ Завершён диалог по тикету #{ticket_id}. Чтобы продолжить общение, открой тикет.",
         reply_markup=InlineKeyboardBuilder().button(
             text="📄 К тикету", callback_data=f"ticket_view_{ticket_id}"
         ).as_markup()
@@ -279,7 +278,7 @@ async def handle_dialog_message(message: Message, state: FSMContext, bot: Bot):
     ticket = await ticket_service.get_ticket(ticket_id)
     if not ticket or ticket.status != 'open':
         await state.clear()
-        await message.answer("❌ Тикет уже закрыт. Создайте новое обращение, если нужно.")
+        await message.answer("❌ Тикет уже закрыт. Создай новое обращение, если нужно.")
         return
 
     file_path = None
@@ -308,7 +307,7 @@ async def handle_dialog_message(message: Message, state: FSMContext, bot: Bot):
     elif message.text:
         content = message.text
     else:
-        await message.answer("❌ Пожалуйста, отправьте текст, документ (PDF) или изображение.")
+        await message.answer("❌ Пожалуйста, отправь текст, документ (PDF) или изображение.")
         return
 
     await ticket_service.add_message(ticket_id, user_id, False, content, file_path)
@@ -350,7 +349,7 @@ async def ticket_close(callback: CallbackQuery, state: FSMContext):
     await ticket_service.close_ticket(ticket_id, user_id)
     await state.clear()
     await callback.answer("✅ Тикет закрыт.")
-    await show_ticket(callback.message, ticket_id, state, edit=True)
+    await show_ticket(callback.message, ticket_id, state, user_id=callback.from_user.id, edit=True)
 
 
 @router.callback_query(F.data.startswith("ticket_page_"))
@@ -358,16 +357,17 @@ async def ticket_page(callback: CallbackQuery):
     page = int(callback.data.split("_")[2])
     user_id = callback.from_user.id
     tickets = await ticket_service.get_user_tickets(user_id)
-    text = "📋 <b>Ваши обращения в поддержку:</b>\n\n"
+    text = "📋 <b>Мои обращения в поддержку:</b>\n\n"
     kb = tickets_list_keyboard(tickets, page)
-    await safe_edit_message(callback.message, text, reply_markup=kb, parse_mode="HTML")
+    await replace_card(callback.message, "help", text, reply_markup=kb, parse_mode="HTML")
     await callback.answer()
 
 
 @router.callback_query(F.data == "ticket_back_main")
 async def ticket_back_main(callback: CallbackQuery):
-    await callback.message.delete()
-    await callback.message.answer("Главное меню:", reply_markup=main_menu_keyboard())
+    from .start import show_home
+
+    await show_home(callback.message, callback.from_user.first_name, edit=True)
     await callback.answer()
 
 
@@ -378,7 +378,7 @@ async def cancel_dialog(message: Message, state: FSMContext):
     await state.clear()
     if ticket_id:
         await message.answer(
-            f"✅ Вы вышли из диалога по тикету #{ticket_id}. Чтобы продолжить, откройте тикет.",
+            f"✅ Завершён диалог по тикету #{ticket_id}. Чтобы продолжить, открой тикет.",
             reply_markup=InlineKeyboardBuilder().button(
                 text="📄 К тикету", callback_data=f"ticket_view_{ticket_id}"
             ).as_markup()

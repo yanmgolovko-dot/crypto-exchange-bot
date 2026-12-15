@@ -3,14 +3,15 @@
 import logging
 
 from aiogram import F, Router
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.utils.cards import card, replace_card
 from bot.services.db import db
 from bot.services.customer_queue import queue_status_text
 from bot.services.db.order_repository import Order
 from bot.services.procurement import customer_progress, needs_procurement
-from bot.utils.helpers import escape_html, safe_edit_message
+from bot.utils.helpers import escape_html
 from bot.utils.tx_validator import validate_tx_hash
 
 logger = logging.getLogger(__name__)
@@ -34,13 +35,14 @@ def _order_amounts(order: Order) -> tuple[str, str]:
 
 
 async def _order_history(user_id: int):
+    keyboard = InlineKeyboardBuilder()
     orders = await db.get_user_orders(user_id, limit=10)
     if not orders:
-        return "<b>Мои заявки</b>\n\nЗдесь появятся ваши обмены после создания первой заявки.", None
+        keyboard.button(text="Главное меню", callback_data="user_back_main")
+        return "<b>Мои заявки</b>\n\nЗдесь появится твой первый обмен.", keyboard.as_markup()
 
-    keyboard = InlineKeyboardBuilder()
     positions = await db.admin_queue.positions(user_id)
-    lines = ["<b>Мои заявки</b>", "Откройте заявку, чтобы посмотреть подробности.", ""]
+    lines = ["<b>Мои заявки</b>", "Открой заявку, чтобы посмотреть подробности.", ""]
     for order in orders:
         number = order.public_order_number or order.id
         debit, credit = _order_amounts(order)
@@ -49,25 +51,29 @@ async def _order_history(user_id: int):
         lines.append(f"<b>#{number}</b> · {debit} → {credit}\n{status}")
         keyboard.button(text=f"#{number} · {status}", callback_data=f"user_order_details_{order.id}")
     keyboard.adjust(2)
+    keyboard.row(InlineKeyboardButton(text="Главное меню", callback_data="user_back_main"))
     return "\n".join(lines), keyboard.as_markup()
 
 
 @router.message(F.text == "📋 Мои заявки")
 async def my_orders(message: Message):
+    if message.chat.type != "private":
+        await message.answer("Заявки доступны в личном чате с ботом.")
+        return
     try:
         text, keyboard = await _order_history(message.from_user.id)
     except Exception:
         logger.exception("Не удалось загрузить заявки пользователя %s", message.from_user.id)
-        await message.answer("Не удалось загрузить заявки. Попробуйте ещё раз.")
+        await message.answer("Не удалось загрузить заявки. Попробуй ещё раз.")
         return
-    await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
+    await card(message, "orders", text, reply_markup=keyboard, parse_mode="HTML")
 
 
 @router.callback_query(F.data.regexp(r"^user_order_(details|status)_[0-9]+$"))
 async def order_details(callback: CallbackQuery):
     order_id = int(callback.data.rsplit("_", 1)[1])
     order = await db.get_order(order_id)
-    if order is None or order.user_id != callback.from_user.id:
+    if callback.message.chat.type != "private" or order is None or order.user_id != callback.from_user.id:
         await callback.answer("Заявка не найдена.", show_alert=True)
         return
 
@@ -80,8 +86,8 @@ async def order_details(callback: CallbackQuery):
     lines = [
         f"<b>Заявка #{number}</b> · {status}",
         "",
-        f"Отдаёте  <b>{debit}</b>",
-        f"Получаете  <b>{credit}</b>",
+        f"Отдашь  <b>{debit}</b>",
+        f"Получишь  <b>{credit}</b>",
     ]
     position = (await db.admin_queue.positions(order.user_id)).get(order.id)
     if position:
@@ -102,15 +108,23 @@ async def order_details(callback: CallbackQuery):
     keyboard.button(text="К списку заявок", callback_data="user_order_history")
     text = "\n".join(lines)
     markup = keyboard.as_markup()
+    scene = "orders"
+    if order.status == "completed" and order.order_type in {"shop", "p2p_buy"}:
+        scene = "done"
+    elif order.status == "paid" and not progress:
+        scene = "wait"
     if callback.data.startswith("user_order_status_"):
-        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
+        await card(callback.message, scene, text, reply_markup=markup)
     else:
-        await safe_edit_message(callback.message, text, reply_markup=markup, parse_mode="HTML")
+        await replace_card(callback.message, scene, text, reply_markup=markup)
     await callback.answer()
 
 
 @router.callback_query(F.data == "user_order_history")
 async def back_to_order_history(callback: CallbackQuery):
+    if callback.message.chat.type != "private":
+        await callback.answer("Заявки доступны в личном чате с ботом.", show_alert=True)
+        return
     text, keyboard = await _order_history(callback.from_user.id)
-    await safe_edit_message(callback.message, text, reply_markup=keyboard, parse_mode="HTML")
+    await replace_card(callback.message, "orders", text, reply_markup=keyboard, parse_mode="HTML")
     await callback.answer()

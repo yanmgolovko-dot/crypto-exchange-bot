@@ -10,8 +10,8 @@ from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.utils.cards import card, replace_card
 from bot.keyboards import help_keyboard
-from bot.utils.helpers import safe_edit_message
 
 # Настройка логгера для текущего модуля
 logger = logging.getLogger(__name__)
@@ -31,10 +31,10 @@ async def help_menu(message: Message):
 
     text = (
         "❓ <b>Раздел помощи</b>\n\n"
-        "Выберите интересующий вас вопрос:"
+        "Что хочешь узнать?"
     )
 
-    await message.answer(text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
+    await card(message, "help", text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
     logger.debug(f"[{user_id}] Отправлено меню помощи с клавиатурой")
 
 
@@ -44,18 +44,28 @@ async def support(message: Message):
     Обработчик нажатия кнопки «💬 Поддержка» в главном меню.
     Отправляет пользователю контактные данные службы поддержки.
     """
-    user_id = message.from_user.id
-    logger.info(f"[{user_id}] Пользователь запросил контакты поддержки")
+    await _show_support(message)
 
-    text = (
-        "💬 <b>Поддержка</b>\n\n"
-        "Если у вас возникли вопросы или проблемы, напишите нам:\n\n"
-        f"💬 <a href='{SUPPORT_URL}'>@{SUPPORT_USERNAME}</a>\n\n"
-        "⏱ Время работы поддержки: 24/7"
+
+@router.callback_query(F.data == "grand_help")
+async def grand_help(callback: CallbackQuery):
+    await callback.answer()
+    await _show_support(callback.message)
+
+
+async def _show_support(message: Message):
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Написать в поддержку", url=SUPPORT_URL)
+    if message.chat.type == "private":
+        keyboard.button(text="Обращения в боте", callback_data="support_entry")
+    keyboard.button(text="Главное меню", callback_data="user_back_main")
+    await card(
+        message, "help",
+        f"🎧 <b>Лис на связи</b>\n\nПоддержка · @{SUPPORT_USERNAME}\n"
+        "Укажи номер заявки и опиши, что произошло.\n\n"
+        "Не отправляй пароли, коды из СМС и секретную фразу кошелька.",
+        reply_markup=keyboard.adjust(1).as_markup(),
     )
-
-    await message.answer(text, parse_mode="HTML")
-    logger.debug(f"[{user_id}] Отправлены контакты поддержки")
 
 
 @router.callback_query(F.data.startswith("help_"))
@@ -71,38 +81,30 @@ async def help_callback(callback: CallbackQuery):
     # Словарь с текстами для каждой темы
     texts = {
         "how_to_buy": (
-            "📝 <b>Как купить криптовалюту</b>\n\n"
-            "1. Выберите «Купить BTC» или «Купить LTC»\n"
-            "2. Выберите криптовалюту (BTC или LTC)\n"
-            "3. Выберите, в какой валюте ввести сумму: рубли или криптовалюта\n"
-            "4. Введите желаемую сумму получения (в рублях или крипте)\n"
-            "5. Система автоматически рассчитает итоговую сумму к оплате (округлённую до 100 рублей)\n"
-            "6. Введите адрес вашего кошелька (поддерживаются все форматы, включая Bech32)\n"
-            "7. Получите реквизиты для оплаты (автоматически или от администратора)\n"
-            "8. Переведите нужную сумму на указанные реквизиты\n"
-            "9. Отправьте PDF-чек об оплате\n"
-            "10. Ожидайте поступления криптовалюты (5-15 минут)"
+            "📝 <b>Как купить BTC или LTC</b>\n\n"
+            "1. В главном меню нажми «Купить BTC или LTC» и выбери монету.\n"
+            "2. Укажи сумму в рублях или монетах. Если есть промокод, введи его.\n"
+            "3. Пришли адрес кошелька. Проверь сеть, адрес и итоговую сумму.\n"
+            "4. Выбери способ исполнения и дождись реквизитов в заявке.\n"
+            "5. После перевода прикрепи банковский чек в формате PDF.\n\n"
+            "Следи за статусом в разделе «Мои заявки»."
         ),
         "processing_time": (
-            "⏱ <b>Время обработки</b>\n\n"
-            "• Создание заявки: мгновенно\n"
-            "• Проверка оплаты: 5-15 минут\n"
-            "• Отправка криптовалюты: 1-5 минут\n\n"
-            "В редких случаях при высокой нагрузке время может увеличиться."
+            "⏱ <b>Когда придут монеты?</b>\n\n"
+            "Ориентир отправки указан в заявке. Отсчёт начинается после проверки оплаты. "
+            "Срок зачисления зависит от подтверждений сети.\n\n"
+            "Если время вышло, отправь номер заявки в поддержку."
         ),
         "payment_methods": (
-            "💳 <b>Способы оплаты</b>\n\n"
-            "Мы принимаем переводы на банковские карты или по номеру телефона.\n"
-            "Реквизиты предоставляются при создании заявки.\n\n"
-            "Поддерживаются переводы с карт любых банков РФ."
+            "💳 <b>Как оплатить заявку</b>\n\n"
+            "Используй реквизиты из текущей заявки. Перед переводом сверь сумму, банк и получателя. "
+            "Если срок оплаты истёк, сначала напиши в поддержку."
         ),
         "security": (
-            "🔐 <b>Безопасность</b>\n\n"
-            "• Все данные шифруются\n"
-            "• Кошельки проверяются перед отправкой\n"
-            "• Чеки хранятся в защищенном виде\n"
-            "• Поддержка 24/7\n\n"
-            "Если у вас есть сомнения, всегда можно обратиться в поддержку."
+            "🔐 <b>Как защитить свои средства</b>\n\n"
+            "Проверь адрес и сеть кошелька. Перевод в неверную сеть можно потерять.\n\n"
+            "Никому не сообщай пароли, коды из СМС, приватные ключи и секретную фразу кошелька. "
+            "Если есть сомнения, остановись и обратись в поддержку."
         )
     }
 
@@ -115,7 +117,7 @@ async def help_callback(callback: CallbackQuery):
     keyboard.button(text="🔙 Назад", callback_data="back_to_help")
 
     # Отправляем/редактируем сообщение с текстом и кнопкой возврата
-    await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    await replace_card(callback.message, "help", text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
     logger.debug(f"[{user_id}] Сообщение с темой {topic} отправлено")
     await callback.answer()
 
@@ -131,9 +133,9 @@ async def back_to_help(callback: CallbackQuery):
 
     text = (
         "❓ <b>Раздел помощи</b>\n\n"
-        "Выберите интересующий вас вопрос:"
+        "Что хочешь узнать?"
     )
     # Заменяем текущее сообщение на меню помощи
-    await safe_edit_message(callback.message, text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
+    await replace_card(callback.message, "help", text, reply_markup=help_keyboard(SUPPORT_URL), parse_mode="HTML")
     logger.debug(f"[{user_id}] Главное меню помощи восстановлено")
     await callback.answer()

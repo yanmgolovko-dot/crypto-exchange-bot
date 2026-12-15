@@ -42,7 +42,7 @@ def currency_choice_keyboard(crypto_type: str) -> InlineKeyboardMarkup:
     """Клавиатура выбора валюты ввода (рубли/крипта) для Шопа"""
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="🇷🇺 В рублях", callback_data=f"currency_rub_{crypto_type}")
-    keyboard.button(text="₿ В крипте", callback_data=f"currency_crypto_{crypto_type}")
+    keyboard.button(text=f"В {crypto_type}", callback_data=f"currency_crypto_{crypto_type}")
     keyboard.button(text="🔙 Назад", callback_data="back_to_crypto")
     keyboard.adjust(2, 1)
     return keyboard.as_markup()
@@ -131,15 +131,18 @@ def receipt_received_keyboard(order_id: int, *, procurement: bool = False) -> In
 def receipt_keyboard(order_id: int) -> InlineKeyboardMarkup:
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="📎 Прикрепить чек", callback_data=f"upload_receipt_{order_id}")
-    keyboard.button(text="❌ Отменить заявку", callback_data=f"cancel_order_{order_id}")
+    keyboard.button(text="💬 Поддержка", callback_data="grand_help")
+    keyboard.button(text="❌ Отменить заявку", callback_data=f"grand_cancel_receipt_{order_id}")
     keyboard.adjust(1)
     return keyboard.as_markup()
 
 
-def order_info_keyboard(order_id: int) -> InlineKeyboardMarkup:
+def order_info_keyboard(order_id: int, *, pending: bool = True) -> InlineKeyboardMarkup:
     keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="❌ Отменить заявку", callback_data=f"cancel_order_{order_id}")
+    if pending:
+        keyboard.button(text="❌ Отменить заявку", callback_data=f"grand_cancel_info_{order_id}")
     keyboard.button(text="Статус заявки", callback_data=f"user_order_status_{order_id}")
+    keyboard.button(text="💬 Поддержка", callback_data="grand_help")
     keyboard.adjust(1)
     return keyboard.as_markup()
 

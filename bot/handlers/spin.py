@@ -6,6 +6,7 @@ import string
 from aiogram import Router, F
 from aiogram.types import Message
 
+from bot.utils.cards import card
 from bot.services.db import db
 
 logger = logging.getLogger(__name__)
@@ -19,8 +20,8 @@ async def spin_wheel(message: Message):
     # 1. Проверяем наличие спинов
     spins = await db.get_available_spins(user_id)
     if spins <= 0:
-        await message.answer(
-            "❌ У вас нет доступных прокруток.\n\n"
+        await card(message, "bonus",
+            "❌ Нет доступных прокруток.\n\n"
             "🎁 Прокрутки даются за каждые N успешных обменов! "
             "Совершайте обмены, чтобы получить шанс выиграть приз."
         )
@@ -29,7 +30,7 @@ async def spin_wheel(message: Message):
     # 2. Списываем спин
     success = await db.use_spin(user_id)
     if not success:
-        await message.answer("❌ Ошибка. Попробуйте позже.")
+        await message.answer("❌ Ошибка. Попробуй позже.")
         return
 
     # 3. Отправляем кубик
@@ -77,10 +78,10 @@ async def spin_wheel(message: Message):
     elif won_prize['type'] == 'balance':
         amount = won_prize['value']
         await db.add_bonus_balance(user_id, amount)
-        prize_text = f"💰 <b>{amount} ₽</b> зачислено на ваш бонусный баланс!"
+        prize_text = f"💰 <b>{amount} ₽</b> зачислено на твой бонусный баланс!"
 
     elif won_prize['type'] == 'nothing':
-        prize_text = "😢 Пусто. Попробуйте в следующий раз!"
+        prize_text = "😢 Пусто. Попробуй в следующий раз!"
 
     # 7. Отправляем результат
     spins_left = await db.get_available_spins(user_id)
@@ -88,11 +89,11 @@ async def spin_wheel(message: Message):
     text = (
         f"🎰 <b>Колесо Фортуны</b>\n\n"
         f"Выпало число: <b>{value}</b>\n\n"
-        f"🎁 <b>Ваш приз:</b>\n{prize_text}\n\n"
+        f"🎁 <b>Твой приз:</b>\n{prize_text}\n\n"
     )
     if spins_left > 0:
-        text += f"🎟 У вас осталось прокруток: <b>{spins_left}</b>"
+        text += f"🎟 Осталось прокруток: <b>{spins_left}</b>"
     else:
-        text += f"🎟 Прокруток больше нет. Совершайте обмены, чтобы заработать еще!"
+        text += f"🎟 Прокруток больше нет. Новые прокрутки появятся после обменов."
 
-    await message.answer(text, parse_mode="HTML")
+    await card(message, "bonus", text, parse_mode="HTML")
