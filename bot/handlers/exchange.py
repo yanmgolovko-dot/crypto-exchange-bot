@@ -8,7 +8,6 @@ import logging
 import os
 import sys
 from datetime import datetime
-from bot.utils.brand import send_screen
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command, BaseFilter
@@ -17,6 +16,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from aiogram.exceptions import TelegramBadRequest
 
+from bot.utils.cards import card, replace_card
 from bot.services.customer_queue import customer_queue_note
 from bot.services.db import Database
 from bot.services.crypto_api import CryptoAPI
@@ -40,7 +40,7 @@ from bot.admin.main import notify_admins
 from bot.config.settings import config
 from bot.utils.decorators import rate_limiter
 from bot.services.validator import validate_crypto_address
-from bot.utils.helpers import safe_edit_message, escape_html
+from bot.utils.helpers import escape_html
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.DEBUG)
@@ -99,9 +99,34 @@ async def cancel_order_creation(callback: CallbackQuery, state: FSMContext):
     if user_id in user_managers:
         del user_managers[user_id]
     await state.clear()
-    await safe_edit_message(callback.message, "❌ Создание заявки отменено.")
+    await replace_card(callback.message, "home", "❌ Создание заявки отменено.")
     await callback.message.answer("Главное меню:", reply_markup=main_menu_keyboard())
     await callback.answer()
+
+
+@router.callback_query(F.data.regexp(r"^grand_(cancel|keep)_(receipt|info)_[1-9][0-9]*$"))
+async def confirm_cancel_menu(callback: CallbackQuery, db: Database):
+    """Only switch buttons. The existing cancellation handler rechecks owner and status."""
+    _, action, source, raw_id = callback.data.split("_")
+    order_id = int(raw_id)
+    order = await db.get_order(order_id)
+    if not order or order.user_id != callback.from_user.id or order.status != "pending":
+        await callback.answer("Заявка недоступна для отмены.", show_alert=True)
+        return
+    if action == "keep":
+        markup = receipt_keyboard(order_id) if source == "receipt" else order_info_keyboard(order_id)
+        await callback.answer()
+    else:
+        keyboard = InlineKeyboardBuilder()
+        keyboard.button(text="Оставить заявку", callback_data=f"grand_keep_{source}_{order_id}")
+        keyboard.button(text="💬 Поддержка", callback_data="grand_help")
+        keyboard.button(text="Да, отменить заявку", callback_data=f"cancel_order_{order_id}")
+        markup = keyboard.adjust(1).as_markup()
+        await callback.answer(
+            "Отменить заявку? Если деньги уже отправлены, сохрани заявку и напиши в поддержку.",
+            show_alert=True,
+        )
+    await callback.message.edit_reply_markup(reply_markup=markup)
 
 
 @router.callback_query(F.data.regexp(r"^cancel_order_[1-9][0-9]*$"))
@@ -114,7 +139,7 @@ async def cancel_existing_order(callback: CallbackQuery, db: Database):
     if not await db.orders.update_order_status(order_id, "cancelled", expected_status="pending"):
         await callback.answer("Заявка уже на проверке или закрыта.", show_alert=True)
         return
-    await safe_edit_message(callback.message, "Заявка отменена. Если вы уже оплатили, обратитесь в поддержку.")
+    await replace_card(callback.message, "orders", "Заявка отменена. Если деньги уже отправлены, обратись в поддержку.")
     await callback.answer()
 
 
@@ -131,7 +156,7 @@ async def process_upload_receipt(callback: CallbackQuery, state: FSMContext, db:
         return
     await state.update_data(order_id=order_id)
     await state.set_state(ExchangeStates.uploading_receipt)
-    await callback.message.answer("📎 Отправьте PDF-файл с чеком:")
+    await card(callback.message, "pay", "📎 Прикрепи чек из банка в формате PDF. Проверь, что сумма совпадает с заявкой.")
     await callback.answer()
 
 
@@ -172,20 +197,20 @@ async def process_receipt_document(message: Message, state: FSMContext, bot: Bot
         return
     accepted = await payment_service.save_receipt(order_id, file_path)
     if not accepted:
-        await message.answer(f"Чек по заявке #{display_number} не принят: заявка уже на проверке или истёк срок. Если вы оплатили, обратитесь в поддержку.")
+        await message.answer(f"Чек по заявке #{display_number} не принят: заявка уже на проверке или истёк срок. Если деньги уже отправлены, обратись в поддержку.")
         await state.clear()
         return
     queue_note = await customer_queue_note(db, user_id, order_id)
-    await send_screen(message.bot, message.chat.id, "check",
+    await card(message, "wait",
         f"✅ Чек получен! Заявка #{display_number} на проверке.{queue_note}",
-        reply_markup=order_info_keyboard(order_id),
+        reply_markup=order_info_keyboard(order_id, pending=False),
     )
     await state.clear()
 
 
 @router.message(ExchangeStates.uploading_receipt)
 async def process_invalid_receipt(message: Message, state: FSMContext):
-    await message.answer("❌ Пожалуйста, отправьте PDF-файл с чеком.")
+    await message.answer("❌ Пожалуйста, отправь PDF-файл с чеком.")
 
 
 @router.message(F.text.in_({"💰 Купить криптовалюту", "Купить BTC", "Купить LTC"}))
@@ -238,7 +263,7 @@ async def handle_order_callback(callback: CallbackQuery, **services):
 
 @router.callback_query(F.data.startswith("shop_buy_"))
 async def stale_shop_quote(callback: CallbackQuery):
-    await callback.answer("Расчёт уже закрыт. Начните покупку заново.", show_alert=True)
+    await callback.answer("Расчёт уже закрыт. Начни покупку заново.", show_alert=True)
 
 
 async def _process_after_promo(target, state: FSMContext, order_service: OrderService, crypto_api: CryptoAPI, db: Database):
@@ -255,7 +280,7 @@ async def _process_after_promo(target, state: FSMContext, order_service: OrderSe
         discount_percent=discount_percent, rate=rate
     )
     if not calc_result:
-        error_text = "❌ Ошибка расчёта. Попробуйте позже."
+        error_text = "❌ Ошибка расчёта. Попробуй позже."
         if hasattr(target, 'message'):
             await target.message.answer(error_text)
         else:
@@ -267,17 +292,17 @@ async def _process_after_promo(target, state: FSMContext, order_service: OrderSe
         f"Криптовалюта: {crypto_type}\n"
         f"💵 <b>Сумма к получению:</b> {calc_result['net_amount']:,.0f} ₽\n"
         f"💳 <b>Сумма к оплате:</b> {calc_result['gross_amount']:,.0f} ₽\n"
-        f"Вы получите: {calc_result['amount_crypto']:.8f} {crypto_type}\n"
+        f"Получишь: {calc_result['amount_crypto']:.8f} {crypto_type}\n"
         f"Курс: {calc_result['rate']:,.0f} ₽\n\n"
     )
     if discount_percent > 0:
         text += f"🎁 Скидка: {discount_percent}%\n\n"
-    text += f"Теперь введите адрес вашего {crypto_type}-кошелька для получения криптовалюты:"
+    text += f"Теперь введи адрес {crypto_type}-кошелька для получения криптовалюты:"
     await state.set_state(ExchangeStates.entering_wallet)
     if hasattr(target, 'message'):
-        await safe_edit_message(target.message, text, parse_mode="HTML", reply_markup=cancel_creation_keyboard())
+        await replace_card(target.message, "wallet", text, parse_mode="HTML", reply_markup=cancel_creation_keyboard())
     else:
-        await target.answer(text, parse_mode="HTML", reply_markup=cancel_creation_keyboard())
+        await card(target, "wallet", text, parse_mode="HTML", reply_markup=cancel_creation_keyboard())
 
 
 async def _show_coupon_selection(target, state: FSMContext, user_id: int, net_amount: float):
@@ -290,26 +315,26 @@ async def _show_coupon_selection(target, state: FSMContext, user_id: int, net_am
     if valid:
         await state.set_state(PromoStates.selecting_coupon)
         kb = coupons_selection_keyboard(valid, skip_cb="skip_promo")
-        text = f"🎁 <b>У вас есть купоны!</b>\n\nВыберите купон для скидки или пропустите этот шаг.\n\nЖелаемая сумма: {net_amount:,.0f} ₽"
+        text = f"🎁 <b>Есть купоны!</b>\n\nВыбери купон для скидки или пропусти этот шаг.\n\nЖелаемая сумма: {net_amount:,.0f} ₽"
         if isinstance(target, CallbackQuery):
-            await safe_edit_message(target.message, text, reply_markup=kb, parse_mode="HTML")
+            await replace_card(target.message, "bonus", text, reply_markup=kb, parse_mode="HTML")
         else:
-            await target.answer(text, reply_markup=kb, parse_mode="HTML")
+            await card(target, "bonus", text, reply_markup=kb, parse_mode="HTML")
     else:
         await state.set_state(PromoStates.entering_promo_text)
         text = (
             f"🎁 <b>Промокод</b>\n\n"
-            f"У вас есть промокод?\n"
-            f"Введите код для получения скидки или нажмите «Пропустить»:\n\n"
+            f"Есть промокод?\n"
+            f"Введи код для получения скидки или нажми «Пропустить»:\n\n"
             f"Желаемая сумма: {net_amount:,.0f} ₽"
         )
         keyboard = InlineKeyboardBuilder()
         keyboard.button(text="⏩ Пропустить", callback_data="skip_promo")
         keyboard.adjust(1)
         if isinstance(target, CallbackQuery):
-            await safe_edit_message(target.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+            await replace_card(target.message, "bonus", text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
         else:
-            await target.answer(text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+            await card(target, "bonus", text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
 
 
 @router.callback_query(F.data.startswith("buy_"))
@@ -317,8 +342,8 @@ async def process_crypto_selection(callback: CallbackQuery, state: FSMContext):
     crypto_type = callback.data.split("_")[1]
     await state.update_data(crypto_type=crypto_type)
     await state.set_state(ExchangeStates.selecting_currency)
-    text = f"Выберите, в чём вы хотите ввести сумму для {crypto_type}:"
-    await safe_edit_message(callback.message, text, reply_markup=currency_choice_keyboard(crypto_type))
+    text = f"Выбери, в чём указать сумму для {crypto_type}:"
+    await replace_card(callback.message, "amount", text, reply_markup=currency_choice_keyboard(crypto_type))
     await callback.answer()
 
 
@@ -335,8 +360,8 @@ async def process_currency_rub(callback: CallbackQuery, state: FSMContext, crypt
     amounts = [a for a in standard_amounts if min_net <= a <= max_net]
     if not amounts:
         amounts = sorted(set([int(min_net), int(max_net)]))
-    text = f"💰 Покупка {crypto_type}\n\nТекущий курс: {rate:,.0f} ₽\n\nВыберите сумму, которую хотите получить (в рублях):"
-    await safe_edit_message(callback.message, text, reply_markup=amount_select_keyboard(crypto_type, amounts))
+    text = f"💰 Покупка {crypto_type}\n\nТекущий курс: {rate:,.0f} ₽\n\nВыбери сумму, которую хочешь получить (в рублях):"
+    await replace_card(callback.message, "amount", text, reply_markup=amount_select_keyboard(crypto_type, amounts))
     await callback.answer()
 
 
@@ -347,8 +372,8 @@ async def process_currency_crypto(callback: CallbackQuery, state: FSMContext, cr
     await state.set_state(ExchangeStates.entering_crypto_amount)
     rate = await crypto_api.get_btc_price_rub() if crypto_type == "BTC" else await crypto_api.get_ltc_price_rub()
     await state.update_data(rate=rate)
-    text = f"💰 Покупка {crypto_type}\n\nТекущий курс: {rate:,.0f} ₽\n\nВведите количество {crypto_type} (например, 0.001):"
-    await safe_edit_message(callback.message, text)
+    text = f"💰 Покупка {crypto_type}\n\nТекущий курс: {rate:,.0f} ₽\n\nВведи количество {crypto_type} (например, 0.001):"
+    await replace_card(callback.message, "amount", text)
     await callback.answer()
 
 
@@ -373,8 +398,8 @@ async def process_custom_amount(callback: CallbackQuery, state: FSMContext, db: 
     await state.set_state(ExchangeStates.entering_custom_amount)
     min_net = float(await db.get_setting('min_amount', str(config.MIN_AMOUNT)))
     max_net = float(await db.get_setting('max_amount', str(config.MAX_AMOUNT)))
-    text = f"✏️ Введите желаемую сумму в рублях\n\nМинимум: {min_net:,.0f} ₽\nМаксимум: {max_net:,.0f} ₽\n\nВведите целое число:"
-    await safe_edit_message(callback.message, text)
+    text = f"✏️ Введи желаемую сумму в рублях\n\nМинимум: {min_net:,.0f} ₽\nМаксимум: {max_net:,.0f} ₽\n\nВведи целое число:"
+    await replace_card(callback.message, "amount", text)
     await callback.answer()
 
 
@@ -385,12 +410,12 @@ async def process_custom_amount_input(message: Message, state: FSMContext, db: D
         min_net = float(await db.get_setting('min_amount', str(config.MIN_AMOUNT)))
         max_net = float(await db.get_setting('max_amount', str(config.MAX_AMOUNT)))
         if net_amount < min_net or net_amount > max_net:
-            await message.answer(f"❌ Сумма должна быть от {min_net:,.0f} до {max_net:,.0f} ₽\n\nПопробуйте еще раз:")
+            await message.answer(f"❌ Сумма должна быть от {min_net:,.0f} до {max_net:,.0f} ₽\n\nПопробуй еще раз:")
             return
         await state.update_data(net_amount=net_amount, input_type='rub')
         await _show_coupon_selection(message, state, message.from_user.id, net_amount)
     except ValueError:
-        await message.answer("❌ Пожалуйста, введите корректное число:")
+        await message.answer("❌ Пожалуйста, введи корректное число:")
 
 
 @router.message(ExchangeStates.entering_crypto_amount)
@@ -400,7 +425,7 @@ async def process_crypto_amount_input(message: Message, state: FSMContext, crypt
         if crypto_amount <= 0:
             raise ValueError
     except ValueError:
-        await message.answer("❌ Пожалуйста, введите корректное положительное число.")
+        await message.answer("❌ Пожалуйста, введи корректное положительное число.")
         return
     data = await state.get_data()
     crypto_type = data.get('crypto_type')
@@ -447,9 +472,9 @@ async def apply_coupon_callback(callback: CallbackQuery, state: FSMContext, orde
 @router.callback_query(PromoStates.selecting_coupon, F.data == "promo_manual")
 async def promo_manual_callback(callback: CallbackQuery, state: FSMContext):
     await state.set_state(PromoStates.entering_promo_text)
-    await safe_edit_message(
-        callback.message,
-        "🎁 <b>Промокод</b>\n\nВведите код промокода или нажмите «Пропустить»:",
+    await replace_card(
+        callback.message, "bonus",
+        "🎁 <b>Промокод</b>\n\nВведи код промокода или нажми «Пропустить»:",
         reply_markup=InlineKeyboardBuilder().button(text="⏩ Пропустить", callback_data="skip_promo").as_markup()
     )
 
@@ -474,13 +499,13 @@ async def process_promo_code(message: Message, state: FSMContext, db: Database, 
 @router.message(ExchangeStates.entering_wallet)
 async def process_wallet_input(message: Message, state: FSMContext, bot: Bot, db: Database, crypto_api: CryptoAPI, wallet_manager: CryptoWalletManager, order_service: OrderService, payment_service: PaymentService, user_service: UserService):
     if not rate_limiter.is_allowed(message.from_user.id):
-        await message.answer("⏳ Слишком много запросов. Пожалуйста, подождите немного.")
+        await message.answer("⏳ Слишком много запросов. Пожалуйста, подожди немного.")
         return
     wallet_address = message.text.strip()
     data = await state.get_data()
     crypto_type = data.get('crypto_type')
     if not validate_crypto_address(wallet_address, crypto_type):
-        await message.answer(f"❌ Некорректный {crypto_type}-адрес. Попробуйте еще раз:")
+        await message.answer(f"❌ Некорректный {crypto_type}-адрес. Попробуй еще раз:")
         return
     await user_service.register_or_update(
         user_id=message.from_user.id, username=message.from_user.username,
@@ -518,12 +543,12 @@ async def process_wallet_input(message: Message, state: FSMContext, bot: Bot, db
             f"✅ <b>Заявка #{public_order_number} создана!</b>\n\n"
             f"💳 <b>Реквизиты для оплаты:</b>\nБанк: {payment_info['bank_name']}\nКарта: <code>{safe_card}</code>\nПолучатель: {safe_holder}\n\n"
             f"💰 <b>Сумма к переводу:</b> {gross_amount:,.0f} ₽\n"
-            f"💵 <b>Вы получите:</b> {amount_crypto:.8f} {crypto_type} (эквивалент {net_amount:,.0f} ₽)\n\n"
+            f"💵 <b>Получишь:</b> {amount_crypto:.8f} {crypto_type} (эквивалент {net_amount:,.0f} ₽)\n\n"
         )
         if data.get('discount_percent', 0) > 0:
             text += f"🎁 Скидка: {data.get('discount_percent')}%\n\n"
-        text += f"⚠️ <b>Важно!</b> После оплаты нажмите «Прикрепить чек» и отправьте PDF.\n\n⏱ Заявка будет обработана в течение 5-15 минут."
-        await message.answer(text, reply_markup=receipt_keyboard(order_id), parse_mode="HTML")
+        text += f"⚠️ <b>Важно!</b> После оплаты нажми «Прикрепить чек» и отправь PDF.\n\n⏱ Заявка будет обработана в течение 5-15 минут."
+        await card(message, "pay", text, reply_markup=receipt_keyboard(order_id), parse_mode="HTML")
         admin_text = (
             f"🔔 <b>Новая заявка #{public_order_number}!</b>\n\n"
             f"Пользователь: @{safe_username} (ID: {message.from_user.id})\nКрипта: {crypto_type}\n"
@@ -537,13 +562,13 @@ async def process_wallet_input(message: Message, state: FSMContext, bot: Bot, db
     else:
         text = (
             f"✅ <b>Заявка #{public_order_number} создана!</b>\n\n"
-            f"Ожидайте, администратор отправит вам реквизиты для оплаты в ближайшее время.\n\n"
+            f"Дождись реквизитов в этом чате. До их получения ничего не переводи.\n\n"
             f"💰 <b>Сумма к переводу:</b> {gross_amount:,.0f} ₽\n"
-            f"💵 <b>Вы получите:</b> {amount_crypto:.8f} {crypto_type} (эквивалент {net_amount:,.0f} ₽)\n\n"
+            f"💵 <b>Получишь:</b> {amount_crypto:.8f} {crypto_type} (эквивалент {net_amount:,.0f} ₽)\n\n"
         )
         if data.get('discount_percent', 0) > 0:
             text += f"🎁 Скидка по промокоду: {data.get('discount_percent')}%\n\n"
-        await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
+        await card(message, "orders", text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
         admin_text = (
             f"🔔 <b>Новая заявка #{public_order_number} (ручной режим)!</b>\n\n"
             f"Пользователь: @{safe_username} (ID: {message.from_user.id})\nКрипта: {crypto_type}\n"

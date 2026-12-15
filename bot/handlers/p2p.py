@@ -11,6 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
+from bot.utils.cards import card, replace_card
 from bot.services.customer_queue import customer_queue_note
 from bot.services.db import db, Database
 from bot.services.payment_service import PaymentService
@@ -24,7 +25,7 @@ from bot.keyboards import (
     receipt_keyboard,
 )
 from bot.keyboards.inline import coupons_selection_keyboard
-from bot.utils.helpers import safe_edit_message, escape_html
+from bot.utils.helpers import escape_html
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -34,8 +35,8 @@ COIN_NAMES = {'USDT': '💵 USDT', 'TRX': '⚡ TRX', 'BTC': '₿ BTC', 'LTC': '�
 
 P2P_DISABLED_TEXT = (
     "⏸ <b>Обмен временно приостановлен</b>\n\n"
-    "Приносим извинения за неудобства. Попробуйте позже.\n\n"
-    "💡 Пока что можно пользоваться режимом 🛒 <b>Шоп</b> — быстрая покупка BTC/LTC на ваш кошелёк."
+    "Приносим извинения за неудобства. Попробуй позже.\n\n"
+    "Ты можешь купить BTC или LTC на кошелёк."
 )
 
 
@@ -111,7 +112,7 @@ async def show_p2p_direction(target, state: FSMContext, action: str, coin: str) 
     is_callback = isinstance(target, CallbackQuery)
     rate = await _get_rate(coin, action)
     if rate <= 0:
-        warning = f"Курс для {COIN_NAMES[coin]} временно недоступен. Выберите другое направление."
+        warning = f"Курс для {COIN_NAMES[coin]} временно недоступен. Выбери другое направление."
         if is_callback:
             await target.answer(warning, show_alert=True)
         else:
@@ -119,13 +120,13 @@ async def show_p2p_direction(target, state: FSMContext, action: str, coin: str) 
         return False
     await state.update_data(p2p_action=action, p2p_coin=coin, p2p_rate=rate)
     verb = "купить" if action == "buy" else "продать"
-    text = f"{COIN_NAMES[coin]} — <b>{verb}</b>\n\nТекущий курс: <b>{_fmt_rub(rate)} ₽</b> за 1 {coin}\nСеть: <b>{COIN_NETWORKS[coin]}</b>\n\nВ чём вы хотите ввести сумму?"
+    text = f"{COIN_NAMES[coin]} — <b>{verb}</b>\n\nТекущий курс: <b>{_fmt_rub(rate)} ₽</b> за 1 {coin}\nСеть: <b>{COIN_NETWORKS[coin]}</b>\n\nВ чём хочешь указать сумму?"
     keyboard = exchange_input_currency_keyboard(action, coin)
     if is_callback:
-        await safe_edit_message(target.message, text, reply_markup=keyboard, parse_mode="HTML")
+        await replace_card(target.message, "p2p", text, reply_markup=keyboard, parse_mode="HTML")
         await target.answer()
     else:
-        await target.answer(text, reply_markup=keyboard, parse_mode="HTML")
+        await card(target, "p2p", text, reply_markup=keyboard, parse_mode="HTML")
     await db.users.record_acquisition_step(target.from_user.id, "direction")
     return True
 
@@ -143,12 +144,12 @@ async def p2p_input_type_selected(callback: CallbackQuery, state: FSMContext):
     await state.update_data(p2p_action=action, p2p_coin=coin, p2p_rate=rate, p2p_input_type=input_type)
     await state.set_state(P2PStates.entering_amount)
     if input_type == 'rub':
-        prompt = "💰 Введите сумму в <b>рублях</b> (например, 1000 или 5000.50):"
+        prompt = "💰 Введи сумму в <b>рублях</b> (например, 1000 или 5000.50):"
     else:
-        prompt = f"🪙 Введите количество <b>{coin}</b> (например, 10 или 0.001):"
+        prompt = f"🪙 Введи количество <b>{coin}</b> (например, 10 или 0.001):"
     kb = InlineKeyboardBuilder()
     kb.button(text="❌ Отмена", callback_data="p2p_cancel")
-    await safe_edit_message(callback.message, f"{COIN_NAMES[coin]} — {'покупка' if action == 'buy' else 'продажа'}\nКурс: {_fmt_rub(rate)} ₽\n\n{prompt}", reply_markup=kb.as_markup(), parse_mode="HTML")
+    await replace_card(callback.message, "p2p", f"{COIN_NAMES[coin]} — {'покупка' if action == 'buy' else 'продажа'}\nКурс: {_fmt_rub(rate)} ₽\n\n{prompt}", reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
@@ -158,13 +159,13 @@ async def p2p_amount_received(message: Message, state: FSMContext):
         await state.clear()
         return
     if not message.text:
-        await message.answer("❌ Введите число текстом.")
+        await message.answer("❌ Введи число текстом.")
         return
     try:
         amount = float(message.text.replace(",", ".").replace(" ", ""))
         if amount <= 0: raise ValueError
     except ValueError:
-        await message.answer("❌ Введите положительное число (например, 1000 или 10.5).")
+        await message.answer("❌ Введи положительное число (например, 1000 или 10.5).")
         return
     data = await state.get_data()
     action = data.get('p2p_action')
@@ -172,7 +173,7 @@ async def p2p_amount_received(message: Message, state: FSMContext):
     rate = data.get('p2p_rate')
     input_type = data.get('p2p_input_type')
     if not all([action, coin, rate, input_type]):
-        await message.answer("❌ Ошибка: данные потеряны. Начните заново через меню.")
+        await message.answer("❌ Ошибка: данные потеряны. Начни заново через меню.")
         await state.clear()
         return
     if input_type == 'rub':
@@ -193,7 +194,7 @@ async def p2p_amount_received(message: Message, state: FSMContext):
     if valid:
         await state.set_state(P2PStates.entering_promo)
         kb = coupons_selection_keyboard(valid, skip_cb="p2p_skip_promo")
-        await message.answer(f"🎁 <b>У вас есть купоны!</b>\n\nВыберите купон для скидки или пропустите этот шаг.\n\nСумма: {_fmt_rub(amount_rub)} ₽", reply_markup=kb)
+        await card(message, "bonus", f"🎁 <b>Есть купоны!</b>\n\nВыбери купон для скидки или пропусти этот шаг.\n\nСумма: {_fmt_rub(amount_rub)} ₽", reply_markup=kb)
     else:
         await _p2p_ask_for_details_or_wallet(message, state)
 
@@ -223,24 +224,23 @@ async def _p2p_ask_for_details_or_wallet(target, state: FSMContext):
         prompt = (
             f"📋 <b>Заявка на покупку {coin}</b>\n\n"
             f"Сумма к оплате: <b>{_fmt_rub(amount_rub)} ₽</b>\n"
-            f"Вы получите: <b>{_fmt_crypto(amount_crypto)} {coin}</b>\n"
+            f"Получишь: <b>{_fmt_crypto(amount_crypto)} {coin}</b>\n"
             f"Курс: {_fmt_rub(rate)} ₽\nСеть: <b>{network}</b>\n\n"
-            f"Введите адрес вашего <b>{coin}</b>-кошелька:"
+            f"Введи адрес <b>{coin}</b>-кошелька:"
         )
         await state.set_state(P2PStates.entering_wallet)
-        if isinstance(target, CallbackQuery): await target.message.answer(prompt, reply_markup=kb.as_markup(), parse_mode="HTML")
-        else: await target.answer(prompt, reply_markup=kb.as_markup(), parse_mode="HTML")
     else:
         prompt = (
             f"📋 <b>Заявка на продажу {coin}</b>\n\n"
-            f"Вы отправите: <b>{_fmt_crypto(amount_crypto)} {coin}</b>\n"
-            f"Вы получите: <b>{_fmt_rub(amount_rub)} ₽</b>\n"
+            f"Отправишь: <b>{_fmt_crypto(amount_crypto)} {coin}</b>\n"
+            f"Получишь: <b>{_fmt_rub(amount_rub)} ₽</b>\n"
             f"Курс: {_fmt_rub(rate)} ₽\nСеть: <b>{network}</b>\n\n"
-            f"Введите реквизиты для получения рублей:\n<i>(номер карты / телефон / банк — например: 2200 1234 5678 9012, Сбер)</i>"
+            f"Введи реквизиты для получения рублей:\n<i>(номер карты / телефон / банк — например: 2200 1234 5678 9012, Сбер)</i>"
         )
         await state.set_state(P2PStates.entering_payment_details)
-        if isinstance(target, CallbackQuery): await target.message.answer(prompt, reply_markup=kb.as_markup(), parse_mode="HTML")
-        else: await target.answer(prompt, reply_markup=kb.as_markup(), parse_mode="HTML")
+
+    message = target.message if isinstance(target, CallbackQuery) else target
+    await card(message, "wallet" if action == "buy" else "p2p", prompt, reply_markup=kb.as_markup())
 
     await db.users.record_acquisition_step(target.from_user.id, "quote")
 
@@ -280,7 +280,7 @@ async def p2p_promo_manual(callback: CallbackQuery, state: FSMContext):
         await state.clear()
         return
     await state.set_state(P2PStates.entering_promo_text)
-    await callback.message.answer("🎁 <b>Промокод</b>\n\nВведите код промокода или нажмите /cancel:")
+    await card(callback.message, "bonus", "🎁 <b>Промокод</b>\n\nВведи код промокода или нажми /cancel:")
     await callback.answer()
 
 
@@ -316,7 +316,7 @@ async def p2p_wallet_received(message: Message, state: FSMContext, bot: Bot, pay
     coin = data.get('p2p_coin')
     network = COIN_NETWORKS.get(coin, '')
     if not _validate_address(address, coin):
-        await message.answer(f"❌ Похоже, это не валидный {coin}-адрес ({network}).\nПроверьте и отправьте ещё раз.")
+        await message.answer(f"❌ Похоже, это не валидный {coin}-адрес ({network}).\nПроверь и отправь ещё раз.")
         return
     await user_service.register_or_update(
         user_id=message.from_user.id, username=message.from_user.username,
@@ -332,7 +332,7 @@ async def p2p_details_received(message: Message, state: FSMContext, bot: Bot, pa
         return
     details = (message.text or '').strip()
     if len(details) < 5:
-        await message.answer("❌ Реквизиты слишком короткие. Введите подробнее (карта, банк).")
+        await message.answer("❌ Реквизиты слишком короткие. Введи подробнее (карта, банк).")
         return
     await user_service.register_or_update(
         user_id=message.from_user.id, username=message.from_user.username,
@@ -357,7 +357,7 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
     coupon_code = data.get('p2p_coupon_code')
 
     if not all([action, coin, rate, amount_rub, amount_crypto]):
-        await message.answer("❌ Ошибка: данные потеряны. Начните заново через меню.")
+        await message.answer("❌ Ошибка: данные потеряны. Начни заново через меню.")
         await state.clear()
         return
 
@@ -381,7 +381,7 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
             await db.use_coupon(coupon_id, message.from_user.id, order_id)
     except Exception as e:
         logger.exception(f"Ошибка создания P2P-заявки: {e}")
-        await message.answer("❌ Не удалось создать заявку. Попробуйте позже.")
+        await message.answer("❌ Не удалось создать заявку. Попробуй позже.")
         await state.clear()
         return
 
@@ -398,30 +398,30 @@ async def _create_p2p_order(message: Message, state: FSMContext, bot: Bot, payme
                 f"💳 <b>Реквизиты для оплаты:</b>\nБанк: {escape_html(payment_info['bank_name'])}\n"
                 f"Карта: <code>{escape_html(payment_info['card_number'])}</code>\nПолучатель: {escape_html(payment_info['holder_name'])}\n\n"
                 f"💰 <b>Сумма к переводу:</b> {_fmt_rub(amount_rub)} ₽\n"
-                f"💵 <b>Вы получите:</b> {_fmt_crypto(amount_crypto)} {coin}\n"
+                f"💵 <b>Получишь:</b> {_fmt_crypto(amount_crypto)} {coin}\n"
                 f"📬 На адрес: <code>{escape_html(crypto_address)}</code>\n\n"
-                f"⚠️ После оплаты нажмите «Прикрепить чек» и отправьте PDF."
+                f"⚠️ После оплаты нажми «Прикрепить чек» и отправь PDF."
             )
-            await message.answer(text, reply_markup=receipt_keyboard(order_id), parse_mode="HTML")
+            await card(message, "pay", text, reply_markup=receipt_keyboard(order_id), parse_mode="HTML")
         else:
             text = (
-                f"✅ <b>Заявка #{public_number} создана!</b>\n\nОжидайте — администратор пришлёт реквизиты для оплаты.\n\n"
-                f"💰 Сумма: {_fmt_rub(amount_rub)} ₽\n💵 Получите: {_fmt_crypto(amount_crypto)} {coin}\n"
+                f"✅ <b>Заявка #{public_number} создана!</b>\n\nДождись реквизитов в этом чате.\n\n"
+                f"💰 Сумма: {_fmt_rub(amount_rub)} ₽\n💵 Получишь · {_fmt_crypto(amount_crypto)} {coin}\n"
             )
             await db.admin_queue.enqueue_details(order_id)
             text += await customer_queue_note(db, message.from_user.id, order_id)
-            await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
+            await card(message, "orders", text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
     else:
         text = (
             f"✅ <b>Заявка #{public_number} создана!</b>\n\n"
-            f"Вы продаёте: <b>{_fmt_crypto(amount_crypto)} {coin}</b>\n"
-            f"Вы получите: <b>{_fmt_rub(amount_rub)} ₽</b> на реквизиты:\n"
+            f"Продаёшь: <b>{_fmt_crypto(amount_crypto)} {coin}</b>\n"
+            f"Получишь: <b>{_fmt_rub(amount_rub)} ₽</b> на реквизиты:\n"
             f"<code>{escape_html(user_payment_details)}</code>\n\n"
-            f"⏳ Ожидайте — администратор пришлёт вам адрес <b>{network}</b> для отправки криптовалюты."
+            f"⏳ Дождись сообщения от администратора с адресом сети <b>{network}</b> для отправки криптовалюты."
         )
         await db.admin_queue.enqueue_details(order_id)
         text += await customer_queue_note(db, message.from_user.id, order_id)
-        await message.answer(text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
+        await card(message, "orders", text, reply_markup=order_info_keyboard(order_id), parse_mode="HTML")
 
     await state.clear()
 
@@ -438,7 +438,7 @@ async def p2p_client_confirm_tx_start(callback: CallbackQuery, state: FSMContext
         return
     await state.update_data(p2p_tx_order_id=order_id)
     await state.set_state(P2PStates.entering_client_tx_hash)
-    await callback.message.answer("✏️ Введите <b>хеш транзакции</b> (TX Hash), подтверждающий отправку криптовалюты.\nДля отмены введите /cancel.", parse_mode="HTML")
+    await card(callback.message, "pay", "✏️ Введи <b>хеш транзакции</b> (TX Hash), подтверждающий отправку криптовалюты.\nДля отмены введи /cancel.", parse_mode="HTML")
     await callback.answer()
 
 
@@ -450,7 +450,7 @@ async def p2p_client_tx_hash_received(message: Message, state: FSMContext, bot: 
         return
     tx_hash = message.text.strip()
     if len(tx_hash) < 10:
-        await message.answer("❌ Хеш слишком короткий. Скопируйте его из кошелька и попробуйте снова.")
+        await message.answer("❌ Хеш слишком короткий. Скопируйте его из кошелька и попробуй снова.")
         return
     data = await state.get_data()
     order_id = data.get('p2p_tx_order_id')
@@ -472,8 +472,8 @@ async def p2p_client_tx_hash_received(message: Message, state: FSMContext, bot: 
 @router.callback_query(F.data == "p2p_cancel")
 async def p2p_cancel(callback: CallbackQuery, state: FSMContext):
     await state.clear()
-    await safe_edit_message(callback.message, "❌ Создание P2P-заявки отменено.")
-    await callback.message.answer("Выберите действие в меню 👇", reply_markup=exchange_menu_keyboard())
+    await replace_card(callback.message, "p2p", "❌ Создание P2P-заявки отменено.")
+    await callback.message.answer("Выбери действие в меню 👇", reply_markup=exchange_menu_keyboard())
     await callback.answer()
 
 
