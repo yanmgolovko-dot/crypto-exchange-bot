@@ -62,7 +62,7 @@ async def test_calculate_order_crypto():
     assert result['fee_amount'] == pytest.approx(12_920.32, abs=0.01)
 
 @pytest.mark.asyncio
-async def test_latest_funding_sets_quote_floor():
+async def test_historical_funding_does_not_override_restock_price():
     from decimal import Decimal
 
     db = MagicMock()
@@ -77,9 +77,10 @@ async def test_latest_funding_sets_quote_floor():
         "BTC", "crypto", 0.001, discount_percent=100, rate=4_990_000,
         coupon_data={"discount_on": "order", "discount_type": "fixed", "discount_value": 600},
     )
-    assert quote["rate"] == 5_200_343.12
+    assert quote["rate"] == 5_140_495.19
+    db.wallet_fundings.latest_unit_cost_rub.assert_not_awaited()
     assert quote["amount_crypto"] == 0.001
-    assert quote["gross_amount"] == 6200
+    assert quote["gross_amount"] == 6100
     assert quote["commission_rub"] == 900
     assert quote["gross_amount"] >= (quote["amount_crypto"] + quote["network_fee_crypto"]) * quote["rate"]
 

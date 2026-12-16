@@ -47,10 +47,10 @@ class OrderService:
             market_rate = await self.get_shop_market_rate(crypto_type)
         if not market_rate or not math.isfinite(market_rate) or market_rate <= 0:
             return None
-        actual_cost = await self.db.wallet_fundings.latest_unit_cost_rub(crypto_type)
         tariff = tariff if tariff is not None else await self.db.settings.get_shop_tariff(crypto_type)
-        restock_cost = estimate_restock_rate(market_rate, tariff)
-        return float(max(restock_cost, actual_cost or Decimal(0)))
+        # A previous deposit (especially a small one) is an accounting cost,
+        # not a lower bound for the next purchase at today's market price.
+        return float(estimate_restock_rate(market_rate, tariff))
 
     async def calculate_order(
         self,

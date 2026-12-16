@@ -7,9 +7,10 @@ API для получения курсов криптовалют с кэшир�
 import aiohttp
 import asyncio
 import logging
+import math
+from email.utils import parsedate_to_datetime
 import time
 from typing import Optional, Dict
-from bot.config.settings import config
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,7 @@ class CryptoAPI:
     COINGECKO_API_URL = "https://api.coingecko.com/api/v3/simple/price"
     BINANCE_API_URL = "https://api.binance.com/api/v3/ticker/price"
 
+    MAX_QUOTE_AGE = 180
     CACHE_TTL = 60  # время жизни кэша в секундах
 
     def __init__(self):
@@ -45,10 +47,10 @@ class CryptoAPI:
             params = {
                 "ids": coin_ids,
                 "vs_currencies": "rub",
-                "include_24hr_change": "false"
+                "include_last_updated_at": "true"
             }
             logger.debug(f"Запрос к CoinGecko: {coin_ids}")
-            async with session.get(self.COINGECKO_API_URL, params=params) as response:
+            async with session.get(self.COINGECKO_API_URL, params=params, timeout=5) as response:
                 if response.status == 200:
                     data = await response.json()
                     logger.debug(f"Ответ CoinGecko: {data}")
@@ -82,33 +84,44 @@ class CryptoAPI:
             logger.error(f"Ошибка получения цены с Binance: {e}", exc_info=True)
             return None
 
-    async def _fetch_btc_rub(self) -> Optional[float]:
-        data = await self._fetch_from_coingecko("bitcoin")
-        if data and "bitcoin" in data and "rub" in data["bitcoin"]:
-            return data["bitcoin"]["rub"]
-        btc_rub = await self._fetch_from_binance("BTCRUB")
-        if btc_rub:
-            return btc_rub
-        btc_usdt = await self._fetch_from_binance("BTCUSDT")
-        usdt_rub = await self._fetch_from_binance("USDTRUB")
-        if btc_usdt and usdt_rub:
-            return btc_usdt * usdt_rub
-        logger.warning("Не удалось получить курс BTC/RUB ни из одного источника")
+    def _checked_rub(self, value, timestamp) -> Optional[float]:
+        try:
+            price = float(value)
+            age = time.time() - float(timestamp)
+        except (ValueError, TypeError, OverflowError):
+            return None
+        if not math.isfinite(price) or price <= 0 or not -30 <= age <= self.MAX_QUOTE_AGE:
+            return None
+        return price
+
+    async def _fetch_coin_rub(self, symbol: str, coin_id: str) -> Optional[float]:
+        data = await self._fetch_from_coingecko(coin_id)
+        item = data.get(coin_id) if isinstance(data, dict) else None
+        if isinstance(item, dict):
+            price = self._checked_rub(item.get("rub"), item.get("last_updated_at"))
+            if price is not None:
+                return price
+
+        # Binance RUB tickers can return the last trade of a discontinued pair.
+        # Coinbase spot returns an uncached quote with an HTTP response date.
+        try:
+            session = await self._get_session()
+            url = f"https://api.coinbase.com/v2/prices/{symbol}-RUB/spot"
+            async with session.get(url, timeout=5) as response:
+                response.raise_for_status()
+                stamp = parsedate_to_datetime(response.headers["Date"]).timestamp()
+                quote = (await response.json())["data"]
+                if quote["base"] == symbol and quote["currency"] == "RUB":
+                    return self._checked_rub(quote["amount"], stamp)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError, OverflowError):
+            logger.warning("Недоступен резервный курс %s/RUB", symbol)
         return None
 
+    async def _fetch_btc_rub(self) -> Optional[float]:
+        return await self._fetch_coin_rub("BTC", "bitcoin")
+
     async def _fetch_ltc_rub(self) -> Optional[float]:
-        data = await self._fetch_from_coingecko("litecoin")
-        if data and "litecoin" in data and "rub" in data["litecoin"]:
-            return data["litecoin"]["rub"]
-        ltc_rub = await self._fetch_from_binance("LTCRUB")
-        if ltc_rub:
-            return ltc_rub
-        ltc_usdt = await self._fetch_from_binance("LTCUSDT")
-        usdt_rub = await self._fetch_from_binance("USDTRUB")
-        if ltc_usdt and usdt_rub:
-            return ltc_usdt * usdt_rub
-        logger.warning("Не удалось получить курс LTC/RUB ни из одного источника")
-        return None
+        return await self._fetch_coin_rub("LTC", "litecoin")
 
     async def _fetch_usdt_rub(self) -> Optional[float]:
         """Получает курс USD/RUB (USDT/RUB) с Binance."""
