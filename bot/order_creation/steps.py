@@ -82,6 +82,7 @@ class SelectCryptoStep(OrderCreationStep):
             return True
         elif callback.data == "back_to_main":
             from bot.handlers.start import show_home
+            self.data.crypto_type = None
             await show_home(callback.message, callback.from_user.first_name, edit=True)
             await callback.answer()
             return True
@@ -159,6 +160,8 @@ class EnterAmountRubStep(OrderCreationStep):
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         try:
+            if current.get():
+                current.get().data.pop("digits", None)
             raw = message.text.replace(",", ".").replace(" ", "")
             if not valid_number(raw, 2):
                 raise ValueError
@@ -181,6 +184,8 @@ class EnterAmountRubStep(OrderCreationStep):
             if not is_valid:
                 await callback.answer(f"❌ {error_msg}", show_alert=True)
                 return False
+            if current.get():
+                current.get().data.pop("digits", None)
             self.data.amount = amount
             await callback.answer()
             return True
@@ -225,6 +230,8 @@ class EnterAmountCryptoStep(OrderCreationStep):
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         try:
+            if current.get():
+                current.get().data.pop("digits", None)
             raw = message.text.replace(",", ".").replace(" ", "")
             if not valid_number(raw, 8):
                 raise ValueError
@@ -258,6 +265,16 @@ class EnterAmountCryptoStep(OrderCreationStep):
         return None
 
 
+def _quote_number(value: float, places: int) -> str:
+    return f"{value:,.{places}f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
+
+
+def _discount_buttons(coupons=()):
+    return coupons_selection_keyboard(
+        coupons, skip_cb="skip_promo_or_coupon", back_cb="back_to_amount"
+    )
+
+
 class PromoOrCouponStep(OrderCreationStep):
     async def _get_order_amount(self) -> float:
         if self.data.input_type == 'rub': return self.data.amount or 0
@@ -273,10 +290,16 @@ class PromoOrCouponStep(OrderCreationStep):
         )
         if not quote:
             raise StepError("Не удалось получить расчёт. Попробуй ещё раз.")
+        if self.data.input_type == "rub":
+            entered = f"{_quote_number(self.data.amount, 2)} ₽"
+        else:
+            entered = f"{_quote_number(self.data.amount, 8)} {self.data.crypto_type}"
         preview = (
             "<b>2/4 · Предварительный расчёт</b>\n\n"
-            f"К переводу  <b>{quote['gross_amount']:,.2f} ₽</b>\n"
-            f"Получишь  <b>{quote['amount_crypto']:.8f} {self.data.crypto_type}</b>\n\n"
+            f"Введённая сумма · <b>{entered}</b>\n"
+            f"Получишь · {_quote_number(quote['amount_crypto'], 8)} {self.data.crypto_type}\n"
+            f"Итого без скидки · {_quote_number(quote['gross_amount'], 2)} ₽\n\n"
+            "Заявка не создана. Пока ничего не переводи.\n\n"
         )
         coupons = await db.get_user_coupons(self.data.user_id)
         valid_coupons = []
@@ -284,13 +307,10 @@ class PromoOrCouponStep(OrderCreationStep):
             ok, _, _ = await db.validate_coupon(c.code, self.data.user_id, order_amount)
             if ok: valid_coupons.append(c)
         if valid_coupons:
-            text = f"🎁 <b>Есть купоны!</b>\n\nВыбери купон для скидки или пропусти этот шаг.\n\nСумма покупки без комиссии: {order_amount:,.0f} ₽"
-            keyboard = coupons_selection_keyboard(valid_coupons, skip_cb="skip_promo_or_coupon")
-            await card(message, "bonus", preview + text, reply_markup=keyboard, parse_mode="HTML")
+            prompt = "Выбери купон, введи код или нажми «Пропустить»."
         else:
-            text = f"🎁 <b>Промокод или купон</b>\n\nЕсть код? Пришли его сообщением.\nИли нажми «Пропустить», чтобы продолжить без скидки."
-            keyboard = InlineKeyboardBuilder().button(text="⏩ Пропустить", callback_data="skip_promo_or_coupon").button(text="🔙 Назад", callback_data="back_to_amount").as_markup()
-            await card(message, "bonus", preview + text, reply_markup=keyboard, parse_mode="HTML")
+            prompt = "Пришли промокод или нажми «Пропустить»."
+        await card(message, "bonus", preview + prompt, reply_markup=_discount_buttons(valid_coupons))
         await db.users.record_acquisition_step(self.data.user_id, "quote")
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
@@ -311,7 +331,7 @@ class PromoOrCouponStep(OrderCreationStep):
             self.data.coupon_discount_value = coupon.discount_value
             self.data.coupon_discount_on = coupon.discount_on
             return True
-        await card(message, "bonus", "Код недоступен. Попробуй снова.", reply_markup=inline_rows([("Пропустить", "skip_promo_or_coupon")], [("‹ Назад", "back_to_amount")]))
+        await card(message, "bonus", "Код недоступен. Попробуй снова.", reply_markup=_discount_buttons())
         return False
 
     async def process_callback(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
@@ -320,6 +340,7 @@ class PromoOrCouponStep(OrderCreationStep):
             return True
         elif callback.data == "back_to_amount":
             self.data.clear_discount()
+            self.data.amount = self.data.net_equivalent = None
             self.data.back_to_amount = True
             await callback.answer()
             return True
@@ -339,7 +360,7 @@ class PromoOrCouponStep(OrderCreationStep):
                 await callback.answer(f"❌ {msg}", show_alert=True)
                 return False
         elif callback.data == "promo_manual":
-            await card(callback.message, "bonus", "🎁 <b>Промокод</b>\n\nВведи код промокода или нажми «Пропустить»:", reply_markup=InlineKeyboardBuilder().button(text="⏩ Пропустить", callback_data="skip_promo_or_coupon").as_markup())
+            await card(callback.message, "bonus", "Пришли код или нажми «Пропустить».", reply_markup=_discount_buttons())
             await callback.answer()
             return False
         return False

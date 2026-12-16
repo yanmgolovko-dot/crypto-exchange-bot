@@ -448,3 +448,106 @@ async def test_personal_qr_does_not_replace_shared_art(chat):
     await chat.click("grand_qr")
     assert cards._files[chat.actor.id, "invite"] == "shared-banner"
     assert chat.out == 2
+
+
+def last_caption(chat):
+    return next(call.media.caption for call in reversed(chat.calls) if isinstance(call, EditMessageMedia))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coin", ["BTC", "LTC"])
+async def test_back_after_coupon_threshold_and_phone_input(chat, coin):
+    await db.coupons.create_coupon("LIMIT", "percent", 5, min_order_amount=5000, owner_id=chat.id)
+    for action in (f"shop:{coin}", "currency_rub", "custom_amount"):
+        await chat.click(action)
+    for digit in "2000":
+        await chat.click("keypad:" + digit)
+    await chat.click("keypad:ok")
+    assert not any(v.startswith("apply_coupon_") for v in (await chat.keys()).values())
+    await chat.click("back_to_amount")
+    await chat.click("custom_amount")
+    await chat.click("keypad:8")
+    await chat.send("5 000,25")
+    assert await chat.key("apply_coupon_LIMIT")
+    assert await chat.key("back_to_amount")
+    assert "5 000,25 ₽" in last_caption(chat) and "Заявка не создана" in last_caption(chat)
+    assert exchange.user_managers[chat.id].data.amount == 5000.25
+    assert not (await db.clients.load(chat.actor.id, chat.id)).get("digits")
+    stale = await chat.key("apply_coupon_LIMIT")
+    chat.restart()
+    await chat.click("back_to_amount")
+    await chat.click(token=stale)
+    await chat.send("3000")
+    assert "3 000 ₽" in last_caption(chat)
+    assert not any(v.startswith("apply_coupon_") for v in (await chat.keys()).values())
+    assert (await db.get_coupon("LIMIT")).used_count == 0
+    assert not await db.get_user_orders(chat.id)
+    assert chat.out == 2
+
+
+@pytest.mark.asyncio
+async def test_crypto_amount_coupon_and_manual_code_return(chat):
+    await db.coupons.create_coupon("DEMO", "percent", 5, owner_id=chat.id)
+    await chat.click("shop:BTC")
+    await chat.click("currency_crypto")
+    await chat.send("0.05123456")
+    assert "0,05123456 BTC" in last_caption(chat)
+    await chat.click("promo_manual")
+    await chat.click("back_to_amount")
+    await chat.send("0.03")
+    await chat.click("apply_coupon_DEMO")
+    await chat.click("back_to_promo")
+    await chat.click("back_to_amount")
+    assert not exchange.user_managers[chat.id].data.coupon_id
+    assert await chat.key("keypad:1")
+    assert not await db.get_user_orders(chat.id)
+
+
+@pytest.mark.asyncio
+async def test_p2p_coupon_back_and_invalid_amount(chat):
+    await db.coupons.create_coupon("DEMO", "percent", 5, min_order_amount=5000, owner_id=chat.id)
+    await db.set_setting("rate_usdt_buy", "100")
+    for action in ("mode_exchange", "side:buy", "exch_buy_USDT", "exch_input_buy_USDT_rub"):
+        await chat.click(action)
+    await chat.send("5000")
+    await chat.click("exch_input_buy_USDT_rub")
+    await chat.send("abc")
+    assert await chat.key("keypad:1")
+    await chat.send("6000")
+    await chat.click("promo_manual")
+    await chat.click("exch_input_buy_USDT_rub")
+    await chat.send("2000")
+    assert "2 000 ₽" in last_caption(chat)
+    assert await chat.key("exch_input_buy_USDT_rub")
+    assert not await db.get_user_orders(chat.id)
+
+
+@pytest.mark.asyncio
+async def test_back_from_coin_returns_home(chat, monkeypatch):
+    monkeypatch.setattr(
+        chat.main.crypto_api, "get_all_prices", AsyncMock(return_value={"BTC": 100000, "LTC": 10000})
+    )
+    await chat.click("shop:LTC")
+    await chat.click("back_to_crypto")
+    await chat.click("back_to_main")
+    assert await chat.key("shop:BTC")
+    assert chat.id not in exchange.user_managers
+
+
+@pytest.mark.asyncio
+async def test_bad_coupon_keeps_editing_available_until_explicit_skip(chat):
+    await db.coupons.create_coupon("REAL", "percent", 5, owner_id=chat.id)
+    await db.set_setting("rate_usdt_buy", "100")
+    for action in ("mode_exchange", "side:buy", "exch_buy_USDT", "exch_input_buy_USDT_rub"):
+        await chat.click(action)
+    await chat.send("5000")
+    await chat.click("promo_manual")
+    await chat.send("UNKNOWN")
+    assert await chat.key("exch_input_buy_USDT_rub")
+    assert "Код недоступен" in last_caption(chat)
+    await chat.click("p2p_skip_promo")
+    await chat.send("bad-wallet")
+    await chat.click("exch_input_buy_USDT_rub")
+    assert await chat.key("keypad:0")
+    assert not await db.get_user_orders(chat.id)
+    assert (await db.get_coupon("REAL")).used_count == 0

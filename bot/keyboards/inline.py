@@ -63,7 +63,7 @@ def amount_select_keyboard(crypto_type: str, amounts: List[int]) -> InlineKeyboa
     return keyboard.as_markup()
 
 
-def coupons_selection_keyboard(coupons: list, skip_cb: str = "skip_promo") -> InlineKeyboardMarkup:
+def coupons_selection_keyboard(coupons: list, *, skip_cb: str, back_cb: str) -> InlineKeyboardMarkup:
     """Клавиатура со списком доступных купонов пользователя."""
     kb = InlineKeyboardBuilder()
     for c in coupons:
@@ -74,8 +74,10 @@ def coupons_selection_keyboard(coupons: list, skip_cb: str = "skip_promo") -> In
             val = f"{c.discount_value:,.0f} ₽"
         kb.button(text=f"🎫 {c.code} (-{val} {on_str})", callback_data=f"apply_coupon_{c.code}")
     
-    kb.button(text="✏️ Ввести промокод вручную", callback_data="promo_manual")
+    if coupons:
+        kb.button(text="✏️ Ввести промокод вручную", callback_data="promo_manual")
     kb.button(text="⏩ Пропустить", callback_data=skip_cb)
+    kb.button(text="‹ Назад к сумме", callback_data=back_cb)
     kb.adjust(1)
     return kb.as_markup()
 

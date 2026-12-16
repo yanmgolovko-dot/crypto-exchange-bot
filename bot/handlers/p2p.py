@@ -16,7 +16,6 @@ from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.utils.cards import card, replace_card
 from bot.services.customer_queue import customer_queue_note
@@ -178,23 +177,22 @@ async def p2p_input_type_selected(callback: CallbackQuery, state: FSMContext):
     await callback.answer()
 
 
+def _amount_action(data):
+    return f"exch_input_{data['p2p_action']}_{data['p2p_coin']}_{data['p2p_input_type']}"
+
+
+def _coupon_buttons(data, coupons=()):
+    return coupons_selection_keyboard(coupons, skip_cb="p2p_skip_promo", back_cb=_amount_action(data))
+
+
+def _edit_amount_buttons(data):
+    return keyboard([("‹ Назад к сумме", _amount_action(data))], [("Отмена", "p2p_cancel")])
+
+
 @router.message(P2PStates.entering_amount)
 async def p2p_amount_received(message: Message, state: FSMContext):
     if await _block_if_disabled(message):
         await state.clear()
-        return
-    if not message.text:
-        await card(message, "p2p", "❌ Введи число текстом.")
-        return
-    try:
-        raw = message.text.replace(",", ".").replace(" ", "")
-        if not valid_number(raw, 2 if (await state.get_data()).get("p2p_input_type") == "rub" else 8):
-            raise ValueError
-        amount = float(raw)
-        if amount <= 0:
-            raise ValueError
-    except ValueError:
-        await card(message, "p2p", "❌ Введи положительное число (например, 1000 или 10.5).")
         return
     data = await state.get_data()
     action = data.get("p2p_action")
@@ -202,9 +200,17 @@ async def p2p_amount_received(message: Message, state: FSMContext):
     rate = data.get("p2p_rate")
     input_type = data.get("p2p_input_type")
     if not all([action, coin, rate, input_type]):
-        await card(message, "p2p", "❌ Ошибка: данные потеряны. Начни заново через меню.")
+        await card(message, "p2p", "❌ Данные потеряны. Начни заново через меню.")
         await state.clear()
         return
+    if current.get():
+        current.get().data.pop("digits", None)
+    pad = number_pad(f"exch_{action}_{coin}")
+    raw = (message.text or "").replace(",", ".").replace(" ", "")
+    if not valid_number(raw, 2 if input_type == "rub" else 8) or float(raw) <= 0:
+        await card(message, "p2p", "Введи положительное число кнопками или сообщением.", reply_markup=pad)
+        return
+    amount = float(raw)
     if input_type == "rub":
         amount_rub = amount
         amount_crypto = amount_rub / rate
@@ -212,7 +218,7 @@ async def p2p_amount_received(message: Message, state: FSMContext):
         amount_crypto = amount
         amount_rub = amount_crypto * rate
     if min(round(amount_rub, 2), round(amount_crypto, 8)) <= 0:
-        return await card(message, "p2p", "Сумма слишком мала. Введи другую сумму.")
+        return await card(message, "p2p", "Сумма слишком мала. Введи другую сумму.", reply_markup=pad)
     await state.update_data(
         p2p_amount_rub=round(amount_rub, 2),
         p2p_amount_crypto=round(amount_crypto, 8),
@@ -229,11 +235,13 @@ async def p2p_amount_received(message: Message, state: FSMContext):
 
     if valid:
         await state.set_state(P2PStates.entering_promo)
-        kb = coupons_selection_keyboard(valid, skip_cb="p2p_skip_promo")
+        kb = _coupon_buttons(data, valid)
         await card(
             message,
             "bonus",
-            f"🎁 <b>Есть купоны!</b>\n\nВыбери купон для скидки или пропусти этот шаг.\n\nСумма: {_fmt_rub(amount_rub)} ₽",
+            f"<b>P2P · Предварительный расчёт</b>\n\n"
+            f"{_fmt_rub(amount_rub)} ₽ = {_fmt_crypto(amount_crypto)} {coin}\n"
+            "Заявка не создана. Выбери купон или нажми «Пропустить».",
             reply_markup=kb,
         )
     else:
@@ -260,11 +268,6 @@ async def _p2p_ask_for_details_or_wallet(target, state: FSMContext):
         )
 
     network = COIN_NETWORKS.get(coin, "")
-    kb = InlineKeyboardBuilder()
-    kb.button(text="‹ Изменить сумму", callback_data=f"exch_input_{action}_{coin}_{data['p2p_input_type']}")
-    kb.button(text="Отмена", callback_data="p2p_cancel")
-    kb.adjust(1)
-
     if action == "buy":
         prompt = (
             f"📋 <b>Заявка на покупку {coin}</b>\n\n"
@@ -285,7 +288,9 @@ async def _p2p_ask_for_details_or_wallet(target, state: FSMContext):
         await state.set_state(P2PStates.entering_payment_details)
 
     message = target.message if isinstance(target, CallbackQuery) else target
-    await card(message, "wallet" if action == "buy" else "p2p", prompt, reply_markup=kb.as_markup())
+    await card(
+        message, "wallet" if action == "buy" else "p2p", prompt, reply_markup=_edit_amount_buttons(data)
+    )
 
     await db.users.record_acquisition_step(target.from_user.id, "quote")
 
@@ -311,6 +316,7 @@ async def p2p_apply_coupon(callback: CallbackQuery, state: FSMContext, db: Datab
         await callback.answer(f"❌ {msg}", show_alert=True)
 
 
+@router.callback_query(P2PStates.entering_promo_text, F.data == "p2p_skip_promo")
 @router.callback_query(P2PStates.entering_promo, F.data == "p2p_skip_promo")
 async def p2p_skip_promo(callback: CallbackQuery, state: FSMContext):
     if await _block_if_disabled(callback):
@@ -327,7 +333,12 @@ async def p2p_promo_manual(callback: CallbackQuery, state: FSMContext):
         await state.clear()
         return
     await state.set_state(P2PStates.entering_promo_text)
-    await card(callback.message, "bonus", "🎁 <b>Промокод</b>\n\nВведи код промокода или нажми /cancel:")
+    await card(
+        callback.message,
+        "bonus",
+        "Пришли код или нажми «Пропустить».",
+        reply_markup=_coupon_buttons(await state.get_data()),
+    )
     await callback.answer()
 
 
@@ -348,9 +359,7 @@ async def p2p_promo_text(message: Message, state: FSMContext, db: Database):
         await state.update_data(p2p_discount_percent=discount, p2p_coupon_code=code)
         await _p2p_ask_for_details_or_wallet(message, state)
     else:
-        await card(message, "p2p", f"❌ {msg}\nПродолжаем без скидки.")
-        await state.update_data(p2p_discount_percent=0, p2p_coupon_code=None)
-        await _p2p_ask_for_details_or_wallet(message, state)
+        await card(message, "bonus", "Код недоступен. Попробуй снова.", reply_markup=_coupon_buttons(data))
 
 
 @router.message(P2PStates.entering_wallet)
@@ -368,7 +377,8 @@ async def p2p_wallet_received(
         await card(
             message,
             "p2p",
-            f"❌ Похоже, это не валидный {coin}-адрес ({network}).\nПроверь и отправь ещё раз.",
+            f"Проверь адрес {coin} и сеть {network}. Попробуй ещё раз.",
+            reply_markup=_edit_amount_buttons(data),
         )
         return
     await user_service.register_or_update(
@@ -390,7 +400,10 @@ async def p2p_details_received(
     details = (message.text or "").strip()
     if not 5 <= len(details) <= 200:
         await card(
-            message, "p2p", "❌ Введи реквизиты от 5 до 200 символов. Не отправляй CVC, PIN и коды из СМС."
+            message,
+            "p2p",
+            "❌ Введи реквизиты от 5 до 200 символов. Не отправляй CVC, PIN и коды из СМС.",
+            reply_markup=_edit_amount_buttons(await state.get_data()),
         )
         return
     await user_service.register_or_update(
@@ -419,7 +432,7 @@ async def review_p2p(message, state, destination):
         reply_markup=keyboard(
             [("Создать заявку", "p2p_submit")],
             [("Изменить реквизиты", "p2p_edit")],
-            [("‹ Изменить сумму", f"exch_input_{action}_{coin}_{data['p2p_input_type']}")],
+            [("‹ Изменить сумму", _amount_action(data))],
         ),
     )
 
@@ -434,7 +447,10 @@ async def submit_p2p(callback: CallbackQuery, state: FSMContext, bot: Bot, payme
         await state.set_state(P2PStates.entering_wallet if buy else P2PStates.entering_payment_details)
         await callback.answer()
         return await card(
-            callback.message, "wallet", "Введи другой адрес кошелька." if buy else "Введи другие реквизиты."
+            callback.message,
+            "wallet",
+            "Введи другой адрес кошелька." if buy else "Введи другие реквизиты.",
+            reply_markup=_edit_amount_buttons(data),
         )
     coin = data["p2p_coin"]
     if time() - data["p2p_time"] > 300 or await _get_rate(coin, data["p2p_action"]) != data["p2p_rate"]:
