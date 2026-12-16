@@ -85,14 +85,7 @@ class AdminOrderService:
         Инцидент #43 (18.11.2026): AttributeError: 'UnitOfWork' object has no attribute 'partners'
         в partner_service.process_order_reward срывал уведомление клиенту и запрос отзыва.
         """
-        try:
-            await coupon_service.check_and_give_activity_coupons(order.user_id)
-        except Exception:
-            logger.exception(
-                "[ADMIN %s] coupon_service.check_and_give_activity_coupons "
-                "failed for order #%s",
-                admin_id, order.id,
-            )
+        await coupon_service.completed(self.db, order)
 
         try:
             await partner_service.process_order_reward(order)

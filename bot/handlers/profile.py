@@ -15,7 +15,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.utils.cards import card, replace_card
 from bot.utils.panel import current
 from bot.services.db import db
-from bot.services.coupon_service import coupon_service
+from bot.services.coupon_service import coupon_service, interval, thresholds
 from bot.services.review_service import review_service
 from bot.admin.main import is_admin
 from bot.utils.helpers import escape_html
@@ -165,7 +165,7 @@ async def _show_profile(message: Message, actor, *, edit=False):
         f"   Имя: {escape_html(user.first_name or 'Не указано')}\n"
         f"   Дата регистрации: {user.created_at[:10] if user.created_at else 'N/A'}\n\n"
         f"<b>Статистика:</b>\n"
-        f"   Всего обменов: {stats['total_orders']}\n"
+        f"   Завершено обменов · {stats['total_orders']}\n"
         f"   Общий объем: {stats['total_volume']:,.0f} ₽\n"
         f"   Сэкономлено: {stats['total_saved']:,.0f} ₽\n\n"
         f"<b>Балансы:</b>\n"
@@ -177,7 +177,7 @@ async def _show_profile(message: Message, actor, *, edit=False):
         text += f"<b>Реферальный код:</b> <code>{escape_html(user.referral_code)}</code>\n\n"
 
     if VIP_CHAT_ID:
-        count = await db.users.count_vip_exchanges(user_id)
+        count = stats["total_orders"]
         left = max(0, VIP_MIN_EXCHANGES - count)
         text += f"💎 До Grand Chat осталось обменов · {left}\n" if left else "💎 Grand Chat доступен\n"
     text += "Выбери раздел"
@@ -228,23 +228,25 @@ async def user_stats(callback: CallbackQuery):
     text = (
         f"📊 <b>Моя статистика</b>\n\n"
         f"<b>Общая информация:</b>\n"
-        f"   Всего обменов: {stats['total_orders']}\n"
+        f"   Завершено обменов · {stats['total_orders']}\n"
         f"   Общий объем: {stats['total_volume']:,.0f} ₽\n"
         f"   Сэкономлено на скидках: {stats['total_saved']:,.0f} ₽\n\n"
     )
     if orders:
         text += "<b>Последние заявки:</b>\n"
+        from .orders import _order_amounts
         for order in orders:
+            debit,credit = _order_amounts(order)
             status_emoji = {
-                "pending": "⏳", "paid": "💳", "completed": "✅", "cancelled": "❌"
+                "pending": "⏳", "paid": "💳", "completed": "✅", "cancelled": "❌", "expired":"⌛", "processing":"🔄"
             }.get(order.status, "❓")
             status_text = {
                 "pending": "Ожидает оплаты", "paid": "На проверке",
-                "completed": "Выполнена", "cancelled": "Отменена"
+                "completed": "Выполнена", "cancelled": "Отменена", "expired":"Истёк срок", "processing":"В работе"
             }.get(order.status, "Неизвестно")
             text += (
-                f"{status_emoji} <b>#{order.id}</b> | {order.crypto_type}\n"
-                f"   {order.amount_rub:,.0f} ₽ → {order.amount_crypto:.8f}\n"
+                f"{status_emoji} <b>#{order.public_order_number or order.id}</b>\n"
+                f"   {debit} → {credit}\n"
                 f"   Статус: {status_text}\n"
                 f"   Дата: {order.created_at[:10] if order.created_at else 'N/A'}\n\n"
             )
@@ -259,28 +261,54 @@ async def user_bonus(callback: CallbackQuery):
     user_id = callback.from_user.id
     user = await db.get_user(user_id)
     partner = await db.partners.get_partner(user_id)
-    
+
     if not user:
         await callback.answer("❌ Ошибка загрузки данных", show_alert=True)
         return
-        
+
     partner_balance = partner.balance if partner else 0.0
 
-    text = (
-        f"💰 <b>Мои балансы</b>\n\n"
-        f"🤝 <b>Партнерский баланс:</b> <b>{partner_balance:,.2f} ₽</b>\n"
-        f"<i>(Начисляется за обмены ваших рефералов)</i>\n\n"
-        f"🎁 <b>Бонусный баланс:</b> <b>{user.bonus_balance:,.2f} ₽</b>\n"
-        f"<i>(Начисляется за победы в Колесе Фортуны)</i>\n\n"
-        f"<b>Как заработать больше?</b>\n"
-        f"• Приглашайте друзей по реферальной ссылке\n"
-        f"• Используйте промокоды\n"
-        f"• Совершайте обмены\n"
-    )
-    
+    completed = await db.users.count_vip_exchanges(user_id)
+    step = interval(await db.get_setting("spin_threshold", "5"))
+    coupons = await coupon_service.get_user_coupons(user_id)
+    rules = thresholds(await db.settings.get_json_setting("activity_coupon_config"))
+    lines = [
+        "<b>🎁 Мои бонусы</b>",
+        f"Завершено обменов · {completed}",
+        f"Бонусный баланс · {user.bonus_balance:,.2f} ₽",
+        f"Партнёрский баланс · {partner_balance:,.2f} ₽",
+        f"Доступно купонов · {len(coupons)}",
+        f"Билетов · {user.available_spins}",
+        "",
+    ]
+    if step:
+        lines.append(f"До билета на колесо осталось обменов · {step - (user.total_exchanges or 0) % step}")
+    if VIP_CHAT_ID:
+        lines.append(
+            "Grand Chat доступен"
+            if completed >= VIP_MIN_EXCHANGES
+            else f"До Grand Chat осталось обменов · {VIP_MIN_EXCHANGES - completed}"
+        )
+    awarded = {
+        r[0] for r in await db.ops.rows("SELECT threshold FROM activity_awards WHERE user_id=?", (user_id,))
+    }
+    for t in rules:
+        n = t["orders"]
+        if n > completed and n not in awarded:
+            unit = "%" if t["discount_type"] == "percent" else " ₽"
+            target = "на комиссию" if t["discount_on"] == "commission" else "на сумму"
+            lines.append(f"После {n} обменов · купон {t['discount_value']:g}{unit} {target}")
+            break
+    if coupons and coupons[0].valid_to:
+        lines.append(f"Ближайшее окончание купона · {coupons[0].valid_to[:10]}")
+    text = "\n".join(lines)
+
     keyboard = InlineKeyboardBuilder()
     if partner and partner.is_active:
         keyboard.button(text="🤝 Партнёрский кабинет", callback_data="user_partner_cabinet")
+    keyboard.button(text="Мои купоны", callback_data="user_my_coupons")
+    if VIP_CHAT_ID:
+        keyboard.button(text="Grand Chat", callback_data="user_vip_chat")
     keyboard.button(text="🎰 Колесо фортуны", callback_data="spin:go")
     keyboard.button(text="🔗 Реферальная программа", callback_data="user_referral")
     keyboard.button(text="🔙 Назад", callback_data="user_back_profile")
@@ -330,25 +358,39 @@ async def user_promos(callback: CallbackQuery):
     await callback.answer()
 
 
+@router.callback_query(F.data.regexp(r"^coupons:[0-9]{1,6}$"))
 @router.callback_query(F.data == "user_my_coupons")
 async def user_my_coupons(callback: CallbackQuery):
     user_id = callback.from_user.id
     coupons = await coupon_service.get_user_coupons(user_id)
+    page = min(
+        max(0, (len(coupons) - 1) // 3), int(callback.data.split(":")[1]) if ":" in callback.data else 0
+    )
     if not coupons:
         text = "🎫 <b>Мои купоны</b>\n\nПока нет доступных купонов."
     else:
         text = "🎫 <b>Мои купоны</b>\n\n"
-        for coup in coupons:
-            discount_str = f"{coup.discount_value}%" if coup.discount_type == 'percent' else f"{coup.discount_value:,.0f} ₽"
-            on_str = "на всю сумму" if coup.discount_on == 'order' else "на комиссию"
+        for coup in coupons[page * 3 : page * 3 + 3]:
+            discount_str = (
+                f"{coup.discount_value}%"
+                if coup.discount_type == "percent"
+                else f"{coup.discount_value:,.0f} ₽"
+            )
+            on_str = "на всю сумму" if coup.discount_on == "order" else "на комиссию"
             valid_str = "бессрочно" if not coup.valid_to else f"до {coup.valid_to[:10]}"
             text += (
                 f"• <b>{escape_html(coup.code)}</b>\n"
                 f"  Скидка: {discount_str} {on_str}\n"
-                f"  {escape_html(coup.description or '—')}\n"
+                f"  {escape_html((coup.description or '—')[:92])}\n"
                 f"  Действует: {valid_str}\n\n"
             )
     keyboard = InlineKeyboardBuilder()
+    if page:
+        keyboard.button(text="‹ Назад",callback_data=f"coupons:{page-1}")
+    if len(coupons)>(page+1)*3:
+        keyboard.button(text="Далее ›",callback_data=f"coupons:{page+1}")
+    keyboard.button(text="Бонусы",callback_data="user_bonus")
+    keyboard.adjust(2)
     keyboard.button(text="🔙 Назад", callback_data="user_back_profile")
     await replace_card(callback.message, "bonus", text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
     await callback.answer()
@@ -430,21 +472,30 @@ async def _settings_card(callback: CallbackQuery, status=None):
     if not user:
         await callback.answer("❌ Ошибка загрузки данных", show_alert=True)
         return
+    subscribed = bool(await db.desk.rows("SELECT 1 FROM marketing_opt_in WHERE uid=?", (user_id,)))
     if status:
-        await callback.answer(f"Уведомления {status}", show_alert=True)
+        await callback.answer(status, show_alert=True)
     else:
         await callback.answer()
     text = (
         f"⚙️ <b>Настройки</b>\n\n"
-        f"<b>Уведомления:</b> {'✅ Включены' if user.notifications_enabled else '❌ Отключены'}\n"
+        f"<b>Уведомления и напоминания</b> · {'✅ Включены' if user.notifications_enabled else '❌ Отключены'}\n"
+        f"<b>Новости и акции</b> · {'подписка оформлена' if subscribed else 'без подписки'}\n"
+        "При отключённых уведомлениях рассылки не приходят.\n\n"
         f"<b>Язык:</b> {escape_html(user.language or 'ru')}\n\n"
         f"Выбери настройку для изменения:"
     )
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="🔔 Уведомления", callback_data="user_toggle_notifications")
+    keyboard.button(
+        text="Отписаться от акций" if subscribed else "Подписаться на акции",
+        callback_data="news:off" if subscribed else "news:on",
+    )
     keyboard.button(text="🔙 Назад", callback_data="user_back_profile")
     keyboard.adjust(1)
-    await replace_card(callback.message, "profile", text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    await replace_card(
+        callback.message, "profile", text, reply_markup=keyboard.as_markup(), parse_mode="HTML"
+    )
 
 
 @router.callback_query(F.data == "user_toggle_notifications")
@@ -457,7 +508,16 @@ async def user_toggle_notifications(callback: CallbackQuery):
     new_value = not user.notifications_enabled
     await db.set_user_notifications(user_id, new_value)
     status = "включены" if new_value else "отключены"
-    await _settings_card(callback, status)
+    await _settings_card(callback, f"Уведомления {status}")
+
+
+@router.callback_query(F.data.in_({"news:on", "news:off"}))
+async def news(callback: CallbackQuery):
+    enabled = callback.data == "news:on"
+    async with db.desk.write() as c:
+        sql="INSERT OR IGNORE INTO marketing_opt_in(uid) VALUES(?)" if enabled else "DELETE FROM marketing_opt_in WHERE uid=?"
+        await c.execute(sql,(callback.from_user.id,))
+    await _settings_card(callback,"Подписка оформлена" if enabled else "Подписка отменена")
 
 
 @router.callback_query(F.data == "user_back_profile")

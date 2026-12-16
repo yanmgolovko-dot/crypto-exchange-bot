@@ -85,6 +85,7 @@ async def test_status_matches_direction(screen, monkeypatch, kind, status, scene
         fulfillment_mode="express", reserve_until=None, tx_hash=None,
     )
     monkeypatch.setattr(orders, "db", SimpleNamespace(
+        desk=SimpleNamespace(rows=AsyncMock(return_value=[])),
         get_order=AsyncMock(return_value=order),
         admin_queue=SimpleNamespace(positions=AsyncMock(return_value={})),
     ))
@@ -94,6 +95,7 @@ async def test_status_matches_direction(screen, monkeypatch, kind, status, scene
     edited = screen.bot.session.await_args.args[1]
     assert edited.media.media.path.name == scene + ".jpg"
     assert "#715" in edited.media.caption
+    assert "начислен билет" not in edited.media.caption
     callback.from_user.id = 99
     await orders.order_details(callback)
     assert screen.bot.session.await_count == 1

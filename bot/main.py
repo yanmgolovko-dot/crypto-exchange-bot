@@ -56,6 +56,8 @@ if hasattr(sys.stdout, 'reconfigure'):
 logger = logging.getLogger(__name__)
 
 PROCESS_START_TIME = time.time()
+STARTED = time.monotonic()
+workers = {}
 
 logger.debug("Создание сессии бота")
 session = AiohttpSession(timeout=300)
@@ -78,6 +80,8 @@ admin_finance_service = AdminFinanceService(db)
 expire_service = ExpireService(db)
 
 async def services_middleware(handler, event, data):
+    data['workers'] = workers
+    data['started'] = STARTED
     data['db'] = db
     data['crypto_api'] = crypto_api
     data['wallet_manager'] = wallet_manager
@@ -284,11 +288,13 @@ async def main():
 
     await on_startup()
 
-    asyncio.create_task(reminder_worker(bot, db, payment_service))
-    asyncio.create_task(expire_worker(bot, expire_service))
     from bot.handlers.orders import refresh_orders
-    refresh_worker = asyncio.create_task(refresh_orders(bot))
-    queue_worker = asyncio.create_task(run_admin_queue(bot, db))
+    workers.update({
+        "напоминания": asyncio.create_task(reminder_worker(bot, db, payment_service)),
+        "сроки заявок": asyncio.create_task(expire_worker(bot, expire_service)),
+        "карточки": asyncio.create_task(refresh_orders(bot)),
+        "очередь": asyncio.create_task(run_admin_queue(bot, db)),
+    })
 
     try:
         print("🟢 Запуск polling...")
@@ -298,9 +304,10 @@ async def main():
         print(f"❌ Ошибка в polling: {e}")
         traceback.print_exc()
     finally:
-        queue_worker.cancel()
-        refresh_worker.cancel()
-        await asyncio.gather(queue_worker, refresh_worker, return_exceptions=True)
+        for task in workers.values():
+            task.cancel()
+        await asyncio.gather(*workers.values(), return_exceptions=True)
+        workers.clear()
         await on_shutdown()
 
 if __name__ == "__main__":

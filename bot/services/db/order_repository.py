@@ -143,19 +143,9 @@ class OrderRepository(BaseRepository):
         """Called only inside the same locked write transaction as the new order."""
         now = datetime.now().isoformat()
         if coupon_id:
-            cursor = await self.conn.execute("""
-                UPDATE coupons SET used_count = used_count + 1
-                WHERE id = ? AND is_active = 1 AND (owner_id IS NULL OR owner_id = ?)
-                  AND (valid_to IS NULL OR valid_to >= ?)
-                  AND (max_uses_total IS NULL OR used_count < max_uses_total)
-                  AND (max_uses_per_user IS NULL OR max_uses_per_user > (
-                    SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = coupons.id AND user_id = ?
-                  ))
-            """, (coupon_id, user_id, now, user_id))
-            if cursor.rowcount != 1:
+            from .coupon_repository import claim_coupon
+            if not await claim_coupon(self.conn, coupon_id, user_id, order_id):
                 raise DiscountUnavailable()
-            await self.conn.execute("INSERT INTO coupon_usage (coupon_id,user_id,order_id) VALUES(?,?,?)",
-                                    (coupon_id, user_id, order_id))
         elif promo_code:
             row = await (await self.conn.execute("""
                 UPDATE promo_codes SET used_count = used_count + 1
@@ -266,8 +256,9 @@ class OrderRepository(BaseRepository):
                       deadline, speed_surcharge_rub))
                 row = await cursor.fetchone()
                 order_id = row[0]
-                if request_id:
+                if request_id or coupon_id:
                     await self._claim_discount(user_id, order_id, coupon_id, promo_code, discount_percent)
+                if request_id:
                     await self.conn.execute("INSERT INTO client_submissions VALUES(?,?,?)",
                                             (user_id, request_id, order_id))
                 await self.conn.commit()

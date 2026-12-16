@@ -151,6 +151,7 @@ def order_info_keyboard(order_id: int, *, pending: bool = True) -> InlineKeyboar
 
 def help_keyboard(support_url: str) -> InlineKeyboardMarkup:
     keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="🦊 Помощник по заявке",callback_data="fox:menu")
     keyboard.button(text="📝 Как купить", callback_data="help_how_to_buy")
     keyboard.button(text="⏱ Время обработки", callback_data="help_processing_time")
     keyboard.button(text="💳 Способы оплаты", callback_data="help_payment_methods")

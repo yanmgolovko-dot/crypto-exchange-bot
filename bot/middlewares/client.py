@@ -36,6 +36,8 @@ _SENSITIVE = (
     "choose:",
     "repeat:",
     "shop:",
+    "fox:",
+    "news:",
     "fav:",
     "spin:",
     "cancel_order_",

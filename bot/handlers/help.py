@@ -57,6 +57,7 @@ async def _show_support(message: Message):
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="Написать в поддержку", url=SUPPORT_URL)
     if message.chat.type == "private":
+        keyboard.button(text="🦊 Помощник по заявке",callback_data="fox:menu")
         keyboard.button(text="Обращения в боте", callback_data="support_entry")
     keyboard.button(text="Главное меню", callback_data="user_back_main")
     await card(

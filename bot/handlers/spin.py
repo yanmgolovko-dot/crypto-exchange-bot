@@ -20,9 +20,10 @@ async def spin_wheel(message: Message):
     # 1. Проверяем наличие спинов
     spins = await db.get_available_spins(user_id)
     if spins <= 0:
+        threshold = await db.get_setting("spin_threshold","5")
         await card(message, "bonus",
             "❌ Нет доступных прокруток.\n\n"
-            "🎁 Прокрутки даются за каждые N успешных обменов! "
+            f"🎁 Билет выдаётся за каждые {threshold} успешных обменов. "
             "Совершайте обмены, чтобы получить шанс выиграть приз."
         )
         return

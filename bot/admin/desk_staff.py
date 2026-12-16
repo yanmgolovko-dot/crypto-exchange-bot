@@ -57,9 +57,9 @@ async def staff_action(d, name, parts):
                 [("Закупка", "=funding_start"), ("Пополнения", "=funding_menu")],
                 [("Финансы", "=admin_finance_menu"), ("Дашборд", "=admin_dashboard")],
                 [("Кошельки", "=admin_wallets_menu"), ("Реквизиты", "=admin_bank_menu")],
-                [("Курсы", "=admin_rates_menu"), ("Маркетинг", "=admin_marketing_menu")],
+                [("Курсы", "=admin_rates_menu"), ("Маркетинг", "market:home")],
                 [("Реф. ссылки", "=admin_ref_links_menu"), ("Мини-игра", "=admin_spin_menu")],
-                [("Рассылка", "=admin_broadcast"), ("Диагностика", "=admin_diagnostic")],
+                [("Рассылка", "market:audience"), ("Диагностика", "=admin_diagnostic")],
                 [
                     ("Фейк-менеджер", "=admin_fake_menu"),
                     ("Другие действия с заявками", "=admin_orders_legacy"),

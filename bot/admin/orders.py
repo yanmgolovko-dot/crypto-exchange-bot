@@ -682,14 +682,7 @@ async def admin_approve_order(
             await callback.answer("Статус заявки уже изменился.", show_alert=True)
             return
         
-        await coupon_service.check_and_give_activity_coupons(order.user_id)
-        total_ex = await db.increment_total_exchanges(order.user_id)
-        threshold = int(await db.get_setting('spin_threshold', '5'))
-        if total_ex % threshold == 0:
-            await db.add_spin(order.user_id)
-            try:
-                await bot.send_message(order.user_id, f"🎉 Поздравляем! Вы совершили {total_ex} обменов.\nВам начислен <b>1 билет</b> на Колесо Фортуны! 🎰\nПроверьте его в главном меню.", parse_mode="HTML")
-            except: pass
+        await coupon_service.completed(db, order)
         
         user_text = (
             f"✅ <b>Заявка #{order.public_order_number or order.id} успешно завершена!</b>\n\n"
@@ -751,15 +744,6 @@ async def admin_approve_order(
             
         tx_hash_str = str(tx_hash_str).strip()
         explorer_url = get_explorer_url(order.crypto_type, tx_hash_str)
-        
-        await coupon_service.check_and_give_activity_coupons(order.user_id)
-        total_ex = await db.increment_total_exchanges(order.user_id)
-        threshold = int(await db.get_setting('spin_threshold', '5'))
-        if total_ex % threshold == 0:
-            await db.add_spin(order.user_id)
-            try:
-                await bot.send_message(order.user_id, f"🎉 Поздравляем! Вы совершили {total_ex} обменов.\nВам начислен <b>1 билет</b> на Колесо Фортуны! 🎰\nПроверьте его в главном меню.", parse_mode="HTML")
-            except: pass
 
         user_text = (
             f"✅ <b>Заявка #{order.public_order_number or order.id} выполнена!</b>\n\n"
@@ -899,13 +883,6 @@ async def admin_enter_tx_hash(message: Message, state: FSMContext, bot: Bot, adm
         await message.answer(f"❌ Не удалось завершить заявку #{order_id}.\nПричина: {html.escape(err)}{extra_hint}\n\nДля отмены введите /cancel.")
         return
 
-    total_ex = await db.increment_total_exchanges(order.user_id)
-    threshold = int(await db.get_setting('spin_threshold', '5'))
-    if total_ex % threshold == 0:
-        await db.add_spin(order.user_id)
-        try:
-            await bot.send_message(order.user_id, f"🎉 Поздравляем! Вы совершили {total_ex} обменов.\nВам начислен <b>1 билет</b> на Колесо Фортуны! 🎰\nПроверьте его в главном меню.", parse_mode="HTML")
-        except: pass
 
     explorer_url = get_explorer_url(order.crypto_type, tx_hash)
     user_text = (

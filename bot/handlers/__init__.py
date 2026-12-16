@@ -14,6 +14,7 @@ from .partner import router as partner_router
 from .spin import router as spin_router
 from .common import router as common_router
 
+from .guide import router as guide_router
 from .navigation import router as navigation_router
 
 router = Router()
@@ -21,6 +22,7 @@ router.message.filter(F.chat.type == "private")
 router.callback_query.filter(F.message.chat.type == "private")
 router.message.outer_middleware(client_panel)
 router.callback_query.outer_middleware(client_panel)
+router.include_router(guide_router)
 router.include_router(navigation_router)
 router.include_router(start_router)
 router.include_router(tickets_router)

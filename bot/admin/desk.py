@@ -158,6 +158,13 @@ class Desk:
             rows.append([("Касса", "ops:till:0")])
         elif self.role == "operator":
             rows.append([("Мои начисления", "ops:shifts:0")])
+        if self.full:
+            from .monitor import overdue
+
+            waiting = await overdue()
+            if waiting:
+                text += f"\n⚠ Ожидание от 15 минут · {waiting}"
+            rows.append([("Маркетинг", "market:home"), ("Мониторинг", "monitor:status")])
         if not self.support:
             if await db.get_setting("ops_stop", "0") == "1":
                 text += "\n⛔ Новые выплаты остановлены."
@@ -264,6 +271,14 @@ class Desk:
         from .desk_staff import staff_action
 
         name, *parts = action.split(":")
+        if name == "market":
+            from .broadcast import market
+
+            return await market(self, parts)
+        if name == "monitor":
+            from .monitor import monitor
+
+            return await monitor(self, parts, services)
         if name == "ops":
             from .operations import ops_action
 
@@ -306,6 +321,10 @@ class Desk:
         return await case_action(self, name, parts, services)
 
     async def input(self, prompt, text):
+        if prompt.startswith("market:"):
+            from .broadcast import preview
+
+            return await preview(self, prompt.split(":")[1], text)
         if prompt.startswith("ops:"):
             from .operations import ops_input
 
@@ -395,7 +414,18 @@ async def open_screen(callback: CallbackQuery, state, **services):
     else:
         action = ("t:" if raw.startswith("admin_ticket_") else "o:") + raw.rsplit("_", 1)[1]
     if (
-        action.startswith(("ops:commit_", "purge_confirm:", "commit:", "grant:", "apply:", "close:", "duty:"))
+        action.startswith(
+            (
+                "market:send:",
+                "ops:commit_",
+                "purge_confirm:",
+                "commit:",
+                "grant:",
+                "apply:",
+                "close:",
+                "duty:",
+            )
+        )
         and not desk.recent
     ):
         return await deny(callback, "Подтверждение устарело. Откройте /admin.")

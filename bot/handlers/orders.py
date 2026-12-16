@@ -107,6 +107,21 @@ async def order_details(callback: CallbackQuery):
     await callback.answer()
 
 
+async def seconds_left(order):
+    deadline = None
+    if order.reserve_until:
+        deadline = datetime.fromisoformat(order.reserve_until)
+    elif order.created_at:
+        ttl = await ExpireService(db).get_ttl_hours()
+        deadline = datetime.fromisoformat(order.created_at) + timedelta(hours=ttl)
+    left = None
+    if deadline:
+        if not deadline.tzinfo:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        left = int((deadline - datetime.now(timezone.utc)).total_seconds())
+    return left
+
+
 async def detail_screen(order):
     number = order.public_order_number or order.id
     debit, credit = _order_amounts(order)
@@ -148,17 +163,8 @@ async def detail_screen(order):
     kb = InlineKeyboardBuilder()
     scene = "orders"
     if order.status == "pending":
-        deadline = None
-        if order.reserve_until:
-            deadline = datetime.fromisoformat(order.reserve_until)
-        elif order.created_at:
-            ttl = await ExpireService(db).get_ttl_hours()
-            deadline = datetime.fromisoformat(order.created_at) + timedelta(hours=ttl)
-        left = None
-        if deadline:
-            if not deadline.tzinfo:
-                deadline = deadline.replace(tzinfo=timezone.utc)
-            left = int((deadline - datetime.now(timezone.utc)).total_seconds())
+        left = await seconds_left(order)
+        if left is not None:
             lines.append(
                 f"Осталось · {(left + 59) // 60} мин" if left > 0 else "Срок истёк. Не переводи средства."
             )
@@ -179,6 +185,9 @@ async def detail_screen(order):
     elif order.status == "completed":
         if order.order_type in {"shop", "p2p_buy"}:
             scene = "done"
+        if await db.desk.rows("SELECT 1 FROM loyalty_events WHERE order_id=? AND ticket=1", (order.id,)):
+            lines.append("🎟 За этот обмен начислен билет на колесо.")
+            kb.button(text="Мои бонусы", callback_data="user_bonus")
         kb.button(text="Повторить обмен", callback_data=f"repeat:{order.id}")
         kb.button(text="Скачать квитанцию", callback_data=f"slip:{order.id}")
     elif order.status == "paid" and not progress:
@@ -189,6 +198,7 @@ async def detail_screen(order):
             kb.button(text="Проверить транзакцию", url=url)
     if order.status in ("pending", "paid", "processing"):
         kb.button(text="Обновить статус", callback_data=f"user_order_details_{order.id}")
+    kb.button(text="🦊 Что дальше?", callback_data=f"fox:order:{order.id}")
     kb.button(text="Поддержка", callback_data="grand_help")
     kb.button(text="‹ К списку заявок", callback_data="list:return")
     return scene, "\n".join(lines), kb.adjust(1).as_markup()

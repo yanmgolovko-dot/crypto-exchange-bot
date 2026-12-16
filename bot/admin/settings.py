@@ -310,8 +310,52 @@ async def admin_toggle_exchange(callback: CallbackQuery):
 
 
 # ==================== НАСТРОЙКА ПРИВЕТСТВЕННЫХ КУПОНОВ ====================
+async def reward_card(message, text, *, reply_markup=None, parse_mode="HTML"):
+    """Keep the editor on a bot message after receiving a typed value."""
+    from aiogram.exceptions import TelegramBadRequest, TelegramAPIError
+
+    own = message.from_user.id == message.bot.id
+    uid = message.chat.id
+    bot = message.bot
+    mid, _, origin, _ = await db.desk.panel(bot.id, uid)
+    if own:
+        mid = message.message_id
+    if mid:
+        try:
+            await bot.edit_message_text(
+                chat_id=uid, message_id=mid, text=text, reply_markup=reply_markup, parse_mode=parse_mode
+            )
+        except TelegramBadRequest as exc:
+            detail = str(exc).lower()
+            if "message to edit not found" in detail or "can't be edited" in detail:
+                mid = None
+            elif "message is not modified" not in detail:
+                raise
+    if not mid:
+        mid = (await message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)).message_id
+    await db.desk.save_panel(bot.id, uid, mid, {}, origin)
+    if not own:
+        try:
+            await message.delete()
+        except TelegramAPIError:
+            pass
+
+
+async def welcome_settings():
+    defaults = {
+        "enabled": False,
+        "discount_type": "percent",
+        "discount_value": 5,
+        "discount_on": "commission",
+        "valid_days": 30,
+        "description": "Приветственный купон",
+    }
+    return {**defaults, **await db.settings.get_json_setting("welcome_coupon_config")}
+
+
 @router.callback_query(F.data == "admin_edit_welcome_coupon")
-async def admin_edit_welcome_coupon(callback: CallbackQuery):
+async def admin_edit_welcome_coupon(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     admin_id = callback.from_user.id
     if not await is_admin(admin_id):
         await callback.answer("⛔ Нет доступа", show_alert=True)
@@ -321,14 +365,7 @@ async def admin_edit_welcome_coupon(callback: CallbackQuery):
 
 
 async def send_welcome_edit_menu(message: Message):
-    config = await db.settings.get_json_setting('welcome_coupon_config', {
-        "enabled": False,
-        "discount_type": "percent",
-        "discount_value": 5,
-        "discount_on": "commission",
-        "valid_days": 30,
-        "description": "Приветственный купон"
-    })
+    config = await welcome_settings()
 
     text = (
         "🎁 <b>Настройка приветственного купона</b>\n\n"
@@ -351,7 +388,7 @@ async def send_welcome_edit_menu(message: Message):
     keyboard.button(text="🔙 Назад", callback_data="admin_settings_menu")
     keyboard.adjust(1)
 
-    await safe_edit_message(message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    await reward_card(message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
 
 
 @router.callback_query(F.data == "admin_welcome_toggle_enabled")
@@ -361,11 +398,19 @@ async def admin_welcome_toggle_enabled(callback: CallbackQuery):
         await callback.answer("⛔ Нет доступа", show_alert=True)
         return
 
-    config = await db.settings.get_json_setting('welcome_coupon_config')
-    config['enabled'] = not config.get('enabled', False)
-    await db.settings.set_json_setting('welcome_coupon_config', config, admin_id)
-    await callback.answer(f"Приветственные купоны теперь {'включены' if config['enabled'] else 'отключены'}", show_alert=True)
-    await admin_edit_welcome_coupon(callback)
+    config = await welcome_settings()
+    from bot.services.coupon_service import rule
+
+    if not config.get("enabled") and not rule(config):
+        return await callback.answer(
+            "Сначала укажите тип, размер, назначение и срок скидки.", show_alert=True
+        )
+    config["enabled"] = not config.get("enabled", False)
+    await db.settings.set_json_setting("welcome_coupon_config", config, admin_id)
+    await callback.answer(
+        f"Приветственные купоны теперь {'включены' if config['enabled'] else 'отключены'}", show_alert=True
+    )
+    await send_welcome_edit_menu(callback.message)
 
 
 @router.callback_query(F.data == "admin_welcome_set_discount_type")
@@ -376,14 +421,14 @@ async def admin_welcome_set_discount_type_start(callback: CallbackQuery, state: 
         return
 
     await state.set_state(AdminStates.editing_welcome_discount_type)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "📝 Выберите тип скидки:",
         reply_markup=InlineKeyboardBuilder()
-            .button(text="Процент (%)", callback_data="welcome_discount_type_percent")
-            .button(text="Фиксированная сумма (₽)", callback_data="welcome_discount_type_fixed")
-            .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
-            .as_markup()
+        .button(text="Процент (%)", callback_data="welcome_discount_type_percent")
+        .button(text="Фиксированная сумма (₽)", callback_data="welcome_discount_type_fixed")
+        .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -396,12 +441,16 @@ async def admin_welcome_set_discount_type_finish(callback: CallbackQuery, state:
         return
 
     discount_type = callback.data.split("_")[-1]
-    config = await db.settings.get_json_setting('welcome_coupon_config')
-    config['discount_type'] = discount_type
-    await db.settings.set_json_setting('welcome_coupon_config', config, admin_id)
+    config = await welcome_settings()
+    if discount_type not in ("percent", "fixed") or (
+        discount_type == "percent" and config["discount_value"] > 100
+    ):
+        return await callback.answer("Для процентов выберите значение до 100.", show_alert=True)
+    config["discount_type"] = discount_type
+    await db.settings.set_json_setting("welcome_coupon_config", config, admin_id)
     await callback.answer(f"Тип скидки изменён на {discount_type}", show_alert=True)
     await state.clear()
-    await admin_edit_welcome_coupon(callback)
+    await send_welcome_edit_menu(callback.message)
 
 
 @router.callback_query(F.data == "admin_welcome_set_value")
@@ -412,10 +461,12 @@ async def admin_welcome_set_value_start(callback: CallbackQuery, state: FSMConte
         return
 
     await state.set_state(AdminStates.editing_welcome_value)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "🔢 Введите значение скидки (например, 10 для процентов или 100 для рублей):",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon").as_markup()
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -424,15 +475,18 @@ async def admin_welcome_set_value_start(callback: CallbackQuery, state: FSMConte
 async def admin_welcome_set_value_finish(message: Message, state: FSMContext):
     admin_id = message.from_user.id
     try:
-        value = float(message.text.replace(",", "."))
+        value = float((message.text or "").replace(",", "."))
     except ValueError:
         await message.answer("❌ Введите корректное число.")
         return
 
-    config = await db.settings.get_json_setting('welcome_coupon_config')
-    config['discount_value'] = value
-    await db.settings.set_json_setting('welcome_coupon_config', config, admin_id)
-    await message.answer(f"✅ Значение изменено на {value}")
+    config = await welcome_settings()
+    if not 0 < value <= (100 if config["discount_type"] == "percent" else 10**12):
+        return await message.answer(
+            "Проверьте размер скидки. Допустим положительный процент до 100 или сумма в рублях."
+        )
+    config["discount_value"] = value
+    await db.settings.set_json_setting("welcome_coupon_config", config, admin_id)
     await state.clear()
     await send_welcome_edit_menu(message)
 
@@ -445,14 +499,14 @@ async def admin_welcome_set_discount_on_start(callback: CallbackQuery, state: FS
         return
 
     await state.set_state(AdminStates.editing_welcome_discount_on)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "📌 На что будет действовать скидка?",
         reply_markup=InlineKeyboardBuilder()
-            .button(text="На всю сумму заказа", callback_data="welcome_discount_on_order")
-            .button(text="Только на комиссию", callback_data="welcome_discount_on_commission")
-            .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
-            .as_markup()
+        .button(text="На всю сумму заказа", callback_data="welcome_discount_on_order")
+        .button(text="Только на комиссию", callback_data="welcome_discount_on_commission")
+        .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -461,12 +515,14 @@ async def admin_welcome_set_discount_on_start(callback: CallbackQuery, state: FS
 async def admin_welcome_set_discount_on_finish(callback: CallbackQuery, state: FSMContext):
     admin_id = callback.from_user.id
     discount_on = callback.data.split("_")[-1]
-    config = await db.settings.get_json_setting('welcome_coupon_config')
-    config['discount_on'] = discount_on
-    await db.settings.set_json_setting('welcome_coupon_config', config, admin_id)
-    await callback.answer(f"Применение изменено: {'вся сумма' if discount_on == 'order' else 'комиссия'}", show_alert=True)
+    config = await welcome_settings()
+    config["discount_on"] = discount_on
+    await db.settings.set_json_setting("welcome_coupon_config", config, admin_id)
+    await callback.answer(
+        f"Применение изменено: {'вся сумма' if discount_on == 'order' else 'комиссия'}", show_alert=True
+    )
     await state.clear()
-    await admin_edit_welcome_coupon(callback)
+    await send_welcome_edit_menu(callback.message)
 
 
 @router.callback_query(F.data == "admin_welcome_set_valid_days")
@@ -477,10 +533,12 @@ async def admin_welcome_set_valid_days_start(callback: CallbackQuery, state: FSM
         return
 
     await state.set_state(AdminStates.editing_welcome_valid_days)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "⏱ Введите срок действия купона в днях (например, 30):",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon").as_markup()
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -489,15 +547,16 @@ async def admin_welcome_set_valid_days_start(callback: CallbackQuery, state: FSM
 async def admin_welcome_set_valid_days_finish(message: Message, state: FSMContext):
     admin_id = message.from_user.id
     try:
-        days = int(message.text)
+        days = int(message.text or "")
     except ValueError:
         await message.answer("❌ Введите целое число.")
         return
 
-    config = await db.settings.get_json_setting('welcome_coupon_config')
-    config['valid_days'] = days
-    await db.settings.set_json_setting('welcome_coupon_config', config, admin_id)
-    await message.answer(f"✅ Срок действия изменён на {days} дней")
+    config = await welcome_settings()
+    if not 0 < days <= 36500:
+        return await message.answer("Срок должен быть от 1 до 36 500 дней.")
+    config["valid_days"] = days
+    await db.settings.set_json_setting("welcome_coupon_config", config, admin_id)
     await state.clear()
     await send_welcome_edit_menu(message)
 
@@ -510,10 +569,12 @@ async def admin_welcome_set_description_start(callback: CallbackQuery, state: FS
         return
 
     await state.set_state(AdminStates.editing_welcome_description)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "📄 Введите описание купона:",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon").as_markup()
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="🔙 Назад", callback_data="admin_edit_welcome_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -521,18 +582,20 @@ async def admin_welcome_set_description_start(callback: CallbackQuery, state: FS
 @router.message(AdminStates.editing_welcome_description)
 async def admin_welcome_set_description_finish(message: Message, state: FSMContext):
     admin_id = message.from_user.id
-    description = message.text.strip()
-    config = await db.settings.get_json_setting('welcome_coupon_config')
-    config['description'] = description
-    await db.settings.set_json_setting('welcome_coupon_config', config, admin_id)
-    await message.answer(f"✅ Описание изменено: {description}")
+    description = (message.text or "").strip()
+    if not description or len(description) > 300:
+        return await message.answer("Введите описание до 300 символов.")
+    config = await welcome_settings()
+    config["description"] = description
+    await db.settings.set_json_setting("welcome_coupon_config", config, admin_id)
     await state.clear()
     await send_welcome_edit_menu(message)
 
 
 # ==================== НАСТРОЙКА КУПОНОВ ЗА АКТИВНОСТЬ ====================
 @router.callback_query(F.data == "admin_edit_activity_coupon")
-async def admin_edit_activity_coupon(callback: CallbackQuery):
+async def admin_edit_activity_coupon(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
     admin_id = callback.from_user.id
     if not await is_admin(admin_id):
         await callback.answer("⛔ Нет доступа", show_alert=True)
@@ -542,37 +605,41 @@ async def admin_edit_activity_coupon(callback: CallbackQuery):
 
 
 async def send_activity_edit_menu(message: Message):
-    config = await db.settings.get_json_setting('activity_coupon_config', {
-        "enabled": False,
-        "thresholds": []
-    })
+    config = await db.settings.get_json_setting(
+        "activity_coupon_config", {"enabled": False, "thresholds": []}
+    )
 
-    enabled_status = "✅ Включены" if config.get('enabled') else "❌ Отключены"
+    enabled_status = "✅ Включены" if config.get("enabled") else "❌ Отключены"
     text = f"🎁 <b>Настройка купонов за активность</b>\n\nСтатус: {enabled_status}\n\n<b>Пороги:</b>\n"
-    for i, t in enumerate(config.get('thresholds', []), 1):
-        text += f"{i}. {t['orders']} заявок: {t['discount_value']}{'%' if t['discount_type']=='percent' else '₽'} на {'всю сумму' if t['discount_on']=='order' else 'комиссию'}, {t['valid_days']} дн.\n"
+    for i, t in enumerate(config.get("thresholds", []), 1):
+        text += f"{i}. {t['orders']} заявок: {t['discount_value']}{'%' if t['discount_type'] == 'percent' else '₽'} на {'всю сумму' if t['discount_on'] == 'order' else 'комиссию'}, {t['valid_days']} дн.\n"
 
     text += "\nВыберите действие:"
 
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="🔄 Вкл/Выкл", callback_data="admin_activity_toggle_enabled")
     keyboard.button(text="➕ Добавить порог", callback_data="admin_activity_add_threshold")
-    keyboard.button(text="✏️ Редактировать порог", callback_data="admin_activity_edit_threshold")
+
+    keyboard.button(text="✏️ Изменить порог", callback_data="admin_activity_edit_threshold")
     keyboard.button(text="❌ Удалить порог", callback_data="admin_activity_remove_threshold")
     keyboard.button(text="🔙 Назад", callback_data="admin_settings_menu")
     keyboard.adjust(1)
 
-    await safe_edit_message(message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
+    await reward_card(message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
 
 
 @router.callback_query(F.data == "admin_activity_toggle_enabled")
 async def admin_activity_toggle_enabled(callback: CallbackQuery):
     admin_id = callback.from_user.id
-    config = await db.settings.get_json_setting('activity_coupon_config', {"enabled": False, "thresholds": []})
-    config['enabled'] = not config.get('enabled', False)
-    await db.settings.set_json_setting('activity_coupon_config', config, admin_id)
-    await callback.answer(f"Купоны за активность теперь {'включены' if config['enabled'] else 'отключены'}", show_alert=True)
-    await admin_edit_activity_coupon(callback)
+    config = await db.settings.get_json_setting(
+        "activity_coupon_config", {"enabled": False, "thresholds": []}
+    )
+    config["enabled"] = not config.get("enabled", False)
+    await db.settings.set_json_setting("activity_coupon_config", config, admin_id)
+    await callback.answer(
+        f"Купоны за активность теперь {'включены' if config['enabled'] else 'отключены'}", show_alert=True
+    )
+    await send_activity_edit_menu(callback.message)
 
 
 @router.callback_query(F.data == "admin_activity_add_threshold")
@@ -582,11 +649,14 @@ async def admin_activity_add_threshold_start(callback: CallbackQuery, state: FSM
         await callback.answer("⛔ Нет доступа", show_alert=True)
         return
 
+    await state.clear()
     await state.set_state(AdminStates.adding_activity_threshold_orders)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "➕ Добавление порога\n\nВведите количество заявок (например, 5):",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 Назад", callback_data="admin_edit_activity_coupon").as_markup()
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="🔙 Назад", callback_data="admin_edit_activity_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -594,7 +664,7 @@ async def admin_activity_add_threshold_start(callback: CallbackQuery, state: FSM
 @router.message(AdminStates.adding_activity_threshold_orders)
 async def admin_activity_add_threshold_orders(message: Message, state: FSMContext):
     try:
-        orders = int(message.text.strip())
+        orders = int((message.text or "").strip())
         if orders <= 0:
             raise ValueError
     except ValueError:
@@ -603,25 +673,30 @@ async def admin_activity_add_threshold_orders(message: Message, state: FSMContex
 
     await state.update_data(threshold_orders=orders)
     await state.set_state(AdminStates.adding_activity_threshold_discount_type)
-    await message.answer(
+    await reward_card(
+        message,
         "Выберите тип скидки:",
         reply_markup=InlineKeyboardBuilder()
-            .button(text="Процент (%)", callback_data="activity_threshold_type_percent")
-            .button(text="Фиксированная сумма (₽)", callback_data="activity_threshold_type_fixed")
-            .button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon")
-            .as_markup()
+        .button(text="Процент (%)", callback_data="activity_threshold_type_percent")
+        .button(text="Фиксированная сумма (₽)", callback_data="activity_threshold_type_fixed")
+        .button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon")
+        .as_markup(),
     )
 
 
-@router.callback_query(AdminStates.adding_activity_threshold_discount_type, F.data.startswith("activity_threshold_type_"))
+@router.callback_query(
+    AdminStates.adding_activity_threshold_discount_type, F.data.startswith("activity_threshold_type_")
+)
 async def admin_activity_add_threshold_type(callback: CallbackQuery, state: FSMContext):
     discount_type = callback.data.split("_")[-1]
     await state.update_data(threshold_discount_type=discount_type)
     await state.set_state(AdminStates.adding_activity_threshold_value)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         f"Введите значение скидки {'(в процентах)' if discount_type == 'percent' else '(в рублях)'}:",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon").as_markup()
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -629,7 +704,7 @@ async def admin_activity_add_threshold_type(callback: CallbackQuery, state: FSMC
 @router.message(AdminStates.adding_activity_threshold_value)
 async def admin_activity_add_threshold_value(message: Message, state: FSMContext):
     try:
-        value = float(message.text.replace(",", "."))
+        value = float((message.text or "").replace(",", "."))
         if value <= 0:
             raise ValueError
     except ValueError:
@@ -638,25 +713,30 @@ async def admin_activity_add_threshold_value(message: Message, state: FSMContext
 
     await state.update_data(threshold_value=value)
     await state.set_state(AdminStates.adding_activity_threshold_discount_on)
-    await message.answer(
+    await reward_card(
+        message,
         "На что будет действовать скидка?",
         reply_markup=InlineKeyboardBuilder()
-            .button(text="На всю сумму заказа", callback_data="activity_threshold_on_order")
-            .button(text="Только на комиссию", callback_data="activity_threshold_on_commission")
-            .button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon")
-            .as_markup()
+        .button(text="На всю сумму заказа", callback_data="activity_threshold_on_order")
+        .button(text="Только на комиссию", callback_data="activity_threshold_on_commission")
+        .button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon")
+        .as_markup(),
     )
 
 
-@router.callback_query(AdminStates.adding_activity_threshold_discount_on, F.data.startswith("activity_threshold_on_"))
+@router.callback_query(
+    AdminStates.adding_activity_threshold_discount_on, F.data.startswith("activity_threshold_on_")
+)
 async def admin_activity_add_threshold_discount_on(callback: CallbackQuery, state: FSMContext):
     discount_on = callback.data.split("_")[-1]
     await state.update_data(threshold_discount_on=discount_on)
     await state.set_state(AdminStates.adding_activity_threshold_valid_days)
-    await safe_edit_message(
+    await reward_card(
         callback.message,
         "Введите срок действия купона в днях (например, 30):",
-        reply_markup=InlineKeyboardBuilder().button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon").as_markup()
+        reply_markup=InlineKeyboardBuilder()
+        .button(text="🔙 Отмена", callback_data="admin_edit_activity_coupon")
+        .as_markup(),
     )
     await callback.answer()
 
@@ -664,7 +744,7 @@ async def admin_activity_add_threshold_discount_on(callback: CallbackQuery, stat
 @router.message(AdminStates.adding_activity_threshold_valid_days)
 async def admin_activity_add_threshold_finish(message: Message, state: FSMContext):
     try:
-        days = int(message.text.strip())
+        days = int((message.text or "").strip())
         if days <= 0:
             raise ValueError
     except ValueError:
@@ -672,58 +752,98 @@ async def admin_activity_add_threshold_finish(message: Message, state: FSMContex
         return
 
     data = await state.get_data()
-    config = await db.settings.get_json_setting('activity_coupon_config', {"enabled": False, "thresholds": []})
-    if 'thresholds' not in config:
-        config['thresholds'] = []
+    config = await db.settings.get_json_setting(
+        "activity_coupon_config", {"enabled": False, "thresholds": []}
+    )
+    if "thresholds" not in config:
+        config["thresholds"] = []
     new_threshold = {
-        "orders": data['threshold_orders'],
-        "discount_type": data['threshold_discount_type'],
-        "discount_value": data['threshold_value'],
-        "discount_on": data['threshold_discount_on'],
-        "valid_days": days
+        "orders": data["threshold_orders"],
+        "discount_type": data["threshold_discount_type"],
+        "discount_value": data["threshold_value"],
+        "discount_on": data["threshold_discount_on"],
+        "valid_days": days,
     }
-    config['thresholds'].append(new_threshold)
-    await db.settings.set_json_setting('activity_coupon_config', config, message.from_user.id)
+    from bot.services.coupon_service import rule
 
-    await message.answer(f"✅ Порог добавлен: {new_threshold['orders']} заявок -> {new_threshold['discount_value']}{'%' if new_threshold['discount_type']=='percent' else '₽'}")
+    rules = config["thresholds"]
+    previous = data.get("previous_rule")
+    if previous is not None and previous not in rules:
+        await state.clear()
+        await message.answer("Порог уже изменён. Откройте настройки заново.")
+        return await send_activity_edit_menu(message)
+    if not rule(new_threshold) or any(
+        t.get("orders") == new_threshold["orders"] and t != previous for t in rules
+    ):
+        await state.clear()
+        await message.answer(
+            "Проверьте размер и срок скидки. Для одного числа обменов возможен только один порог."
+        )
+        return await send_activity_edit_menu(message)
+    if previous is None:
+        rules.append(new_threshold)
+    else:
+        rules[rules.index(previous)] = new_threshold
+    rules.sort(key=lambda t: t["orders"])
+    await db.settings.set_json_setting("activity_coupon_config", config, message.from_user.id)
     await state.clear()
     await send_activity_edit_menu(message)
 
 
-@router.callback_query(F.data == "admin_activity_remove_threshold")
-async def admin_activity_remove_threshold_start(callback: CallbackQuery, state: FSMContext):
-    admin_id = callback.from_user.id
-    config = await db.settings.get_json_setting('activity_coupon_config', {"enabled": False, "thresholds": []})
-    thresholds = config.get('thresholds', [])
-    if not thresholds:
-        await callback.answer("Нет порогов для удаления", show_alert=True)
-        return
+@router.callback_query(F.data.in_({"admin_activity_edit_threshold", "admin_activity_remove_threshold"}))
+async def choose_threshold(callback: CallbackQuery, state: FSMContext):
+    import secrets
 
-    keyboard = InlineKeyboardBuilder()
-    for i, t in enumerate(thresholds, 1):
-        keyboard.button(text=f"{i}. {t['orders']} заявок", callback_data=f"activity_remove_{i-1}")
-    keyboard.button(text="🔙 Назад", callback_data="admin_edit_activity_coupon")
-    keyboard.adjust(1)
-    await safe_edit_message(
+    config = await db.settings.get_json_setting("activity_coupon_config")
+    rules = config.get("thresholds", [])
+    if not rules:
+        return await callback.answer("Пороги ещё не заданы.", show_alert=True)
+    await state.clear()
+    edit = callback.data == "admin_activity_edit_threshold"
+    nonce = secrets.token_hex(8)
+    await state.set_data({"nonce": nonce, "edit": edit, "rules": rules})
+    kb = InlineKeyboardBuilder()
+    for i, t in enumerate(rules):
+        kb.button(
+            text=f"{t['orders']} обменов · {t['discount_value']}{'%' if t['discount_type'] == 'percent' else ' ₽'}",
+            callback_data=f"threshold:{nonce}:{i}",
+        )
+    kb.button(text="Отмена", callback_data="admin_edit_activity_coupon")
+    await reward_card(
         callback.message,
-        "Выберите порог для удаления:",
-        reply_markup=keyboard.as_markup()
+        "Выберите порог для изменения." if edit else "Какой порог удалить?",
+        reply_markup=kb.adjust(1).as_markup(),
     )
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("activity_remove_"))
-async def admin_activity_remove_threshold_execute(callback: CallbackQuery):
-    admin_id = callback.from_user.id
-    index = int(callback.data.split("_")[-1])
-    config = await db.settings.get_json_setting('activity_coupon_config', {"enabled": False, "thresholds": []})
-    if 0 <= index < len(config.get('thresholds', [])):
-        removed = config['thresholds'].pop(index)
-        await db.settings.set_json_setting('activity_coupon_config', config, admin_id)
-        await callback.answer(f"Порог удалён", show_alert=True)
+@router.callback_query(F.data.regexp(r"^threshold:[a-f0-9]{16}:[0-9]{1,6}$"))
+async def select_threshold(callback: CallbackQuery, state: FSMContext):
+    _, nonce, index = callback.data.split(":")
+    data = await state.get_data()
+    config = await db.settings.get_json_setting("activity_coupon_config")
+    rules = config.get("thresholds", [])
+    if data.get("nonce") != nonce or data.get("rules") != rules or int(index) >= len(rules):
+        return await callback.answer("Список обновился. Откройте его заново.", show_alert=True)
+    await state.clear()
+    if data["edit"]:
+        t = rules[int(index)]
+        await state.set_data({"previous_rule": t, "threshold_orders": t["orders"]})
+        await state.set_state(AdminStates.adding_activity_threshold_discount_type)
+        kb = InlineKeyboardBuilder()
+        kb.button(text="Процент", callback_data="activity_threshold_type_percent")
+        kb.button(text="Сумма ₽", callback_data="activity_threshold_type_fixed")
+        kb.button(text="Отмена", callback_data="admin_edit_activity_coupon")
+        await reward_card(
+            callback.message,
+            f"После {t['orders']} обменов. Выберите новый тип скидки.",
+            reply_markup=kb.adjust(1).as_markup(),
+        )
     else:
-        await callback.answer("Ошибка индекса", show_alert=True)
-    await admin_edit_activity_coupon(callback)
+        rules.pop(int(index))
+        await db.settings.set_json_setting("activity_coupon_config", config, callback.from_user.id)
+        await send_activity_edit_menu(callback.message)
+    await callback.answer()
 
 
 # ==================== НАСТРОЙКА СЛЕДУЮЩЕГО НОМЕРА ЗАЯВКИ ====================

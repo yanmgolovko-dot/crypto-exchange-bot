@@ -262,14 +262,14 @@ class UserRepository(BaseRepository):
     @db_retry()
     async def get_user_stats(self, user_id: int) -> Dict[str, Any]:
         async with self.lock:
-            cursor = await self.conn.execute("SELECT COUNT(*) FROM exchange_orders WHERE user_id = ?", (user_id,))
-            total_orders = (await cursor.fetchone())[0]
-
-            cursor = await self.conn.execute("SELECT SUM(amount_rub) FROM exchange_orders WHERE user_id = ? AND status = 'completed'", (user_id,))
-            total_volume = (await cursor.fetchone())[0] or 0
-
-            cursor = await self.conn.execute("SELECT SUM(amount_rub * discount_percent / 100) FROM exchange_orders WHERE user_id = ? AND status = 'completed'", (user_id,))
-            total_saved = (await cursor.fetchone())[0] or 0
+            cursor = await self.conn.execute("""
+                SELECT COUNT(*), COALESCE(SUM(amount_rub),0),
+                       COALESCE(SUM(amount_rub*discount_percent/100),0)
+                FROM exchange_orders o WHERE o.user_id=? AND o.status='completed'
+                  AND NOT EXISTS (SELECT 1 FROM financial_records f
+                       WHERE f.order_id=o.id AND f.category='staff_payout')
+            """,(user_id,))
+            total_orders,total_volume,total_saved = await cursor.fetchone()
 
             cursor = await self.conn.execute("SELECT fake_total_exchanges FROM users WHERE user_id = ?", (user_id,))
             row = await cursor.fetchone()
@@ -322,8 +322,7 @@ class UserRepository(BaseRepository):
             row = await cursor.fetchone()
             if row and row[0] is not None:
                 return row[0]
-            stats = await self.get_user_stats(user_id)
-            return stats['total_orders']
+        return await self.count_vip_exchanges(user_id)
 
     @db_retry()
     async def create_session(self, user_id: int) -> int:

@@ -676,6 +676,17 @@ def init_db_sync():
     create_desk_tables(c)
     from .operations_repository import create_operations_tables
     create_operations_tables(c)
+    c.execute("""CREATE TABLE IF NOT EXISTS loyalty_events(
+        order_id INTEGER PRIMARY KEY REFERENCES exchange_orders(id) ON DELETE CASCADE,
+        ticket INTEGER NOT NULL CHECK(ticket IN (0,1)), created_at TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS marketing_opt_in(
+        uid INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
+        opted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
+    c.execute("""CREATE TABLE IF NOT EXISTS campaigns(
+        token TEXT PRIMARY KEY, actor INTEGER NOT NULL, audience TEXT NOT NULL,
+        total INTEGER NOT NULL, sent INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0,
+        skipped INTEGER NOT NULL DEFAULT 0, started TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        finished TEXT)""")
     c.execute("""CREATE TABLE IF NOT EXISTS client_panels (
         bot_id INTEGER NOT NULL, user_id INTEGER NOT NULL, watch_id INTEGER,
         payload BLOB NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,

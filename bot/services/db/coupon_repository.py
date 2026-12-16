@@ -31,6 +31,31 @@ class Coupon:
     coupon_type: str = 'generic'        # новое поле – тип купона (welcome, activity, promo, generic)
 
 
+async def claim_coupon(conn, coupon_id, user_id, order_id):
+    """Call inside a locked transaction. The target order must belong to this customer."""
+    updated = await conn.execute(
+        """
+        UPDATE coupons SET used_count = used_count + 1
+        WHERE id = ? AND is_active = 1 AND (owner_id IS NULL OR owner_id = ?)
+          AND (valid_from IS NULL OR datetime(valid_from)<=datetime('now'))
+          AND (valid_to IS NULL OR datetime(valid_to)>datetime('now'))
+          AND (max_uses_total IS NULL OR used_count < max_uses_total)
+          AND (max_uses_per_user IS NULL OR max_uses_per_user > (
+              SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = coupons.id AND user_id = ?
+          ))
+          AND EXISTS (SELECT 1 FROM exchange_orders WHERE id=? AND user_id=? AND coupon_id=coupons.id)
+          AND NOT EXISTS (SELECT 1 FROM coupon_usage WHERE order_id=? AND coupon_id=coupons.id)
+        """,
+        (coupon_id, user_id, user_id, order_id, user_id, order_id),
+    )
+    if updated.rowcount != 1:
+        return False
+    await conn.execute(
+        "INSERT INTO coupon_usage (coupon_id,user_id,order_id) VALUES(?,?,?)", (coupon_id, user_id, order_id)
+    )
+    return True
+
+
 class CouponRepository(BaseRepository):
     """
     Репозиторий для работы с купонами.
@@ -149,7 +174,9 @@ class CouponRepository(BaseRepository):
             return False, "Этот купон предназначен для другого пользователя", coupon
 
         now = datetime.now().isoformat()
-        if coupon.valid_to and coupon.valid_to < now:
+        if coupon.valid_from and coupon.valid_from.replace(" ", "T") > now:
+            return False, "Купон ещё не действует", coupon
+        if coupon.valid_to and coupon.valid_to.replace(" ", "T") <= now:
             return False, "Срок действия купона истёк", coupon
 
         if coupon.max_uses_total is not None and coupon.used_count >= coupon.max_uses_total:
@@ -179,20 +206,13 @@ class CouponRepository(BaseRepository):
         """
         logger.info(f"Применение купона ID {coupon_id} пользователем {user_id} для заказа #{order_id}")
         async with self.lock:
-            cursor = await self.conn.execute("""
-                INSERT INTO coupon_usage (coupon_id, user_id, order_id)
-                SELECT id, ?, ? FROM coupons WHERE id = ?
-                  AND (owner_id IS NULL OR owner_id = ?)
-            """, (user_id, order_id, coupon_id, user_id))
-            if cursor.rowcount != 1:
+            try:
+                result = await claim_coupon(self.conn, coupon_id, user_id, order_id)
                 await self.conn.commit()
-                return False
-            await self.conn.execute("""
-                UPDATE coupons SET used_count = used_count + 1 WHERE id = ?
-            """, (coupon_id,))
-            await self.conn.commit()
-            logger.info(f"Купон ID {coupon_id} применён")
-            return True
+                return result
+            except BaseException:
+                await self.conn.rollback()
+                raise
 
     @db_retry()
     async def get_all_coupons(self) -> List[Coupon]:
@@ -220,13 +240,13 @@ class CouponRepository(BaseRepository):
             # Получаем все купоны, которые либо общие, либо персональные для этого пользователя
             cursor = await self.conn.execute("""
                 SELECT c.* FROM coupons c
-                LEFT JOIN coupon_usage cu ON c.id = cu.coupon_id AND cu.user_id = ?
-                WHERE (c.owner_id IS NULL OR c.owner_id = ?)
-                  AND c.is_active = 1
-                  AND (c.valid_to IS NULL OR c.valid_to > datetime('now'))
-                  AND (c.max_uses_total IS NULL OR c.used_count < c.max_uses_total)
-                  AND (c.max_uses_per_user IS NULL OR cu.id IS NULL)
-                ORDER BY c.created_at DESC
+                WHERE (c.owner_id IS NULL OR c.owner_id = ?) AND c.is_active=1
+                  AND (c.valid_from IS NULL OR datetime(c.valid_from)<=datetime('now'))
+                  AND (c.valid_to IS NULL OR datetime(c.valid_to)>datetime('now'))
+                  AND (c.max_uses_total IS NULL OR c.used_count<c.max_uses_total)
+                  AND (c.max_uses_per_user IS NULL OR c.max_uses_per_user>(
+                    SELECT COUNT(*) FROM coupon_usage WHERE user_id=? AND coupon_id=c.id))
+                ORDER BY c.valid_to IS NULL,datetime(c.valid_to),c.id DESC
             """, (user_id, user_id))
             rows = await cursor.fetchall()
             coupons = [Coupon(**dict(row)) for row in rows]
