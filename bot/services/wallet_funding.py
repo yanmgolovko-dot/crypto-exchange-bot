@@ -16,6 +16,17 @@ def parse_units(value: str, decimals: int, *, allow_zero: bool = False) -> int:
     return units
 
 
+def parse_net_funding(text: str) -> dict:
+    """Store only the net receipt. Transfer fees are already in the unit cost."""
+    parts = text.split()
+    if len(parts) != 3:
+        raise ValueError("Введите рубли, потраченные USDT и поступившие монеты через пробел.")
+    credit = parse_units(parts[2], 8)
+    return dict(rub_kopecks=parse_units(parts[0], 2), usdt_units=parse_units(parts[1], 6),
+                bought_units=credit, bybit_debit=credit, kucoin_credit=credit,
+                kucoin_debit=credit, wallet_credit=credit, net_only=True)
+
+
 def received_cost_kopecks(
     cost_kopecks: int, bought: int, bybit_debit: int, kucoin_credit: int,
     kucoin_debit: int, wallet_credit: int,

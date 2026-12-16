@@ -31,7 +31,7 @@ async def desk(chat_fixture, monkeypatch):
         assert isinstance(method, (SendMessage, EditMessageText)), type(method)
         if method.chat_id != chat.id:
             chat.deliveries.append(method)
-            return True
+            return chat.message
         if isinstance(method, SendMessage):
             chat.out += 1
         else:
@@ -313,3 +313,93 @@ async def test_desk_old_clear_button_cannot_delete_active_order(desk, monkeypatc
     assert (await db.get_order(oid)).status == "paid"
     await desk.click("purge_confirm:")
     assert "отменено" in desk.screen and (await db.get_order(oid)).status == "paid"
+
+
+async def start_procurement(desk, coin="BTC"):
+    wallet_id = await db.wallets.add_wallet(coin, "test-wallet", "test-secret")
+    oid = await db.orders.create_order(
+        user_id=CLIENT, username="buyer", crypto_type=coin, amount_rub=5500,
+        amount_crypto=0.001 if coin == "BTC" else 1.0, rate=4000000 if coin == "BTC" else 4000,
+        fee_percent=20, crypto_address="test", order_type="shop", network_fee_crypto=0.000008,
+    )
+    await db.orders.update_order_status(oid, "paid", expected_status="pending")
+    await desk.send("/admin")
+    await desk.click(f"o:{oid}")
+    await desk.click(token=f"procure_open_{oid}")
+    await desk.click(token=f"procure_step_{oid}_0")
+    assert "Готовый откуп" in desk.screen
+    return oid, wallet_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coin,amount,units", [("BTC", "0,00258", 258000), ("LTC", "2.75", 275000000)])
+async def test_procurement_short_form(desk, coin, amount, units):
+    oid, wallet = await start_procurement(desk, coin)
+    await desk.send("10000 114,59 0.0003")
+    assert "нужно хотя бы" in desk.screen
+    assert (await db.procurements.get(oid))["stage"] == 1
+    await desk.send(f"10000 114,59 {amount}")
+    assert "Выберите кошелёк" in desk.screen
+    await desk.click(token=f"procure_back_{oid}_11")
+    assert "Готовый откуп" in desk.screen
+    await desk.send(f"10000 114,59 {amount}")
+    await desk.click(token=f"procure_wallet_{oid}_{wallet}")
+    desk.restart()
+    await desk.send("a" * 64)
+    assert "Потрачено" in desk.screen and "Комиссия Bybit" not in desk.screen
+    assert not await db.wallet_fundings.list_recent()
+    await desk.click(token=f"procure_step_{oid}_13")
+    await desk.click(token=f"procure_step_{oid}_13")
+    assert (await db.procurements.get(oid))["stage"] == 14
+    assert len(await db.wallet_fundings.list_recent()) == 1
+    cost = await db.wallet_fundings.get_order_cost(oid)
+    f = await db.wallet_fundings.get(cost[0])
+    assert (f["wallet_credit"], f["usdt_units"], f["net_only"]) == (units, 114590000, 1)
+    assert f["credited_cost_kopecks"] == 1000000
+    assert (await db.get_order(oid)).status == "paid"
+    assert desk.out == 1
+
+
+@pytest.mark.asyncio
+async def test_procurement_go_back_skips_fee_steps(desk):
+    oid, wallet = await start_procurement(desk)
+    await desk.send("10000 114,59 0.00258")
+    await desk.click(token=f"procure_back_{oid}_11")
+    for value, expected in [("10000", 2), ("120", 3), ("90", 4), ("0.002", 5),
+                            ("0.002", 7), ("0.0021", 7), ("0.001943", 8), ("0.001943", 10)]:
+        await desk.send(value)
+        assert (await db.procurements.get(oid))["stage"] == expected
+        assert "комисси" not in desk.screen.lower()
+    for stage, expected in [(10, 8), (8, 7), (7, 5)]:
+        await desk.click(token=f"procure_back_{oid}_{stage}")
+        assert (await db.procurements.get(oid))["stage"] == expected
+
+
+@pytest.mark.asyncio
+async def test_procurement_auto_fees_partial_usdt(desk):
+    oid, wallet = await start_procurement(desk)
+    for value in ["10000", "120", "90", "0.002"]:
+        await desk.send(value)
+    for value in ["0.002", "0.001943", "0.001943", "0.001943"]:
+        await desk.send(value)
+    await desk.click(token=f"procure_wallet_{oid}_{wallet}")
+    await desk.send("b" * 64)
+    assert "Комиссия Bybit: 0.000057 BTC" in desk.screen
+    assert "Комиссия KuCoin: 0 BTC" in desk.screen
+    await desk.click(token=f"procure_step_{oid}_13")
+    cost = await db.wallet_fundings.get_order_cost(oid)
+    record = await db.wallet_fundings.get(cost[0])
+    assert record["net_only"] == 0 and record["credited_cost_kopecks"] == 750000
+    assert record["bybit_debit"] - record["kucoin_credit"] == 5700
+    assert desk.out == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", [6, 9])
+async def test_procurement_resume_old_fee_prompt(desk, stage):
+    oid, _ = await start_procurement(desk)
+    async with db.desk.write() as conn:
+        await conn.execute("UPDATE order_procurements SET stage=? WHERE order_id=?", (stage, oid))
+    await desk.click(token=f"procure_open_{oid}")
+    assert (await db.procurements.get(oid))["stage"] == stage + 1
+    assert "поступило" in desk.screen and "комисси" not in desk.screen.lower()

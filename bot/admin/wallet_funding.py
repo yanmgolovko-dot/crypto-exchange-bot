@@ -14,7 +14,7 @@ from bot.services.db import db
 from bot.services.crypto_api import crypto_api
 from bot.services.shop_tariff import estimate_restock_rate
 from bot.services.db.wallet_funding_repository import WalletFunding
-from bot.services.wallet_funding import parse_units
+from bot.services.wallet_funding import parse_net_funding, parse_units
 from bot.utils.helpers import escape_html, safe_edit_message
 from bot.utils.tx_validator import validate_tx_hash
 
@@ -56,7 +56,7 @@ def _draft(data: dict) -> WalletFunding:
     return WalletFunding(**{field: data[field] for field in WalletFunding.__dataclass_fields__ if field in data})
 
 
-def _summary(funding: WalletFunding) -> str:
+def funding_summary(funding: WalletFunding) -> str:
     coin = funding.coin
     unit_cost = round(Decimal(funding.credited_cost).scaleb(8) / funding.wallet_credit)
     if funding.net_only:
@@ -250,13 +250,7 @@ async def funding_input(message: Message, state: FSMContext):
     step = data["step"]
     try:
         if step == 0 and "/" not in message.text:
-            parts = message.text.split()
-            if len(parts) != 3:
-                raise ValueError("Введите рубли, USDT и поступившие монеты через пробел.")
-            credit = parse_units(parts[2], 8)
-            data.update(rub_kopecks=parse_units(parts[0], 2), usdt_units=parse_units(parts[1], 6),
-                        bought_units=credit, bybit_debit=credit, kucoin_credit=credit,
-                        kucoin_debit=credit, wallet_credit=credit, net_only=True, step=3)
+            data.update(parse_net_funding(message.text), step=3)
             await state.set_data(data)
             await message.answer(_prompt(data), reply_markup=_keyboard(back=True).as_markup(), parse_mode="HTML")
             return
@@ -285,7 +279,7 @@ async def funding_input(message: Message, state: FSMContext):
         await state.set_data(data)
         keyboard = _keyboard(back=True)
         keyboard.button(text="Подтвердить", callback_data=f"funding_save_{data['token']}")
-        await message.answer("<b>Проверьте пополнение</b>\n\n" + _summary(draft),
+        await message.answer("<b>Проверьте пополнение</b>\n\n" + funding_summary(draft),
                              reply_markup=keyboard.adjust(1).as_markup(), parse_mode="HTML")
     except ValueError as error:
         await message.answer(str(error))
@@ -344,6 +338,6 @@ async def funding_view(callback: CallbackQuery):
     keyboard = InlineKeyboardBuilder()
     keyboard.button(text="К пополнениям", callback_data="funding_menu")
     text = f"<b>Пополнение #{identifier}</b>\n{data['created_at']} UTC · администратор {data['created_by']}\n\n"
-    await safe_edit_message(callback.message, text + _summary(_draft(data)),
+    await safe_edit_message(callback.message, text + funding_summary(_draft(data)),
                             reply_markup=keyboard.as_markup(), parse_mode="HTML")
     await callback.answer()

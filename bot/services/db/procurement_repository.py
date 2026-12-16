@@ -32,13 +32,18 @@ class ProcurementRepository(BaseRepository):
 
     @db_retry()
     async def advance(self, order_id: int, admin_id: int, stage: int, draft: dict) -> bool:
+        # Keep persisted stage numbers stable. The old fee prompts 6 and 9
+        # are skipped because debit and credit already determine the fee.
+        next_stage = {5: 7, 8: 10}.get(stage, stage + 1)
+        if stage == 1 and draft.get("net_only"):
+            next_stage = 11
         async with self.lock:
             cursor = await self.conn.execute(
                 """
-                UPDATE order_procurements SET stage = stage + 1, draft_json = ?
+                UPDATE order_procurements SET stage = ?, draft_json = ?
                 WHERE order_id = ? AND stage = ? AND operator_id = ?
                   AND EXISTS (SELECT 1 FROM exchange_orders WHERE id = ? AND status = 'paid')
-                """, (json.dumps(draft), order_id, stage, admin_id, order_id),
+                """, (next_stage, json.dumps(draft), order_id, stage, admin_id, order_id),
             )
             await self.conn.commit()
             return cursor.rowcount == 1
@@ -48,7 +53,11 @@ class ProcurementRepository(BaseRepository):
         async with self.lock:
             cursor = await self.conn.execute(
                 """
-                UPDATE order_procurements SET stage = stage - 1
+                UPDATE order_procurements SET stage = CASE
+                    WHEN stage = 11 AND json_extract(draft_json, '$.net_only') = 1 THEN 1
+                    WHEN stage = 10 THEN 8
+                    WHEN stage = 7 THEN 5
+                    ELSE stage - 1 END
                 WHERE order_id = ? AND operator_id = ? AND stage = ?
                   AND EXISTS (SELECT 1 FROM exchange_orders WHERE id = ? AND status = 'paid')
                 """, (order_id, admin_id, stage, order_id),
