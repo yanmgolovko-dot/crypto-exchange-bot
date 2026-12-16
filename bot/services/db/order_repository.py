@@ -521,6 +521,17 @@ class OrderRepository(BaseRepository):
             return True
 
     @db_retry()
+    async def claim_manual_details(self, order_id: int, details: str) -> bool:
+        """Only issue the initial instructions for a still-pending order."""
+        async with self.lock:
+            cursor = await self.conn.execute("""
+                UPDATE exchange_orders SET manual_payment_details = ?
+                WHERE id = ? AND status = 'pending' AND COALESCE(manual_payment_details, '') = ''
+            """, (details, order_id))
+            await self.conn.commit()
+            return cursor.rowcount == 1
+
+    @db_retry()
     async def get_pending_orders_for_reminder(self, minutes: int = 5, max_reminders: int = 3) -> List[Order]:
         logger.debug(f"Запрос заявок для напоминаний (минут={minutes}, макс_напоминаний={max_reminders})")
         async with self.lock:

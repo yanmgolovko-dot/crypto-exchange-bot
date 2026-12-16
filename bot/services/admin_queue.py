@@ -3,16 +3,12 @@
 import asyncio
 from html import escape
 import logging
-from pathlib import Path
 from time import monotonic
 
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import FSInputFile
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.config.settings import config
-from bot.keyboards import receipt_received_keyboard
-from bot.services.procurement import needs_procurement
 
 logger = logging.getLogger(__name__)
 
@@ -53,25 +49,22 @@ async def deliver_admin_queue(bot, db, retry_after):
         f"Пользователь: {escape(order.username or str(order.user_id))}\n"
         f"{order.amount_rub:,.2f} ₽ · {order.amount_crypto:.8f} {escape(order.crypto_type)}"
     )
-    file_path = Path(order.bank_receipt) if phase == "review" and order.bank_receipt else None
-    if file_path and file_path.is_file() and order.status == "paid":
-        markup = receipt_received_keyboard(order_id, procurement=needs_procurement(order))
-    else:
-        keyboard = InlineKeyboardBuilder()
-        keyboard.button(text="Открыть заявку", callback_data=f"admin_order_manage_{order_id}")
-        markup = keyboard.as_markup()
+    # Send a shortcut only. The full card rechecks role and order status on every open.
+    keyboard = InlineKeyboardBuilder()
+    keyboard.button(text="Открыть заявку", callback_data=f"admin_order_manage_{order_id}")
+    markup = keyboard.as_markup()
 
     admins = set(config.ADMIN_IDS)
     admins.update(admin.user_id for admin in await db.admins.get_all_admins())
     delivered = await db.admin_queue.deliveries(job_id)
     for admin_id in sorted(admins - delivered):
+        role,working,_=await db.desk.staff(admin_id, config.ADMIN_IDS)
+        if not working or role not in {"owner","admin","operator"}:
+            continue
         if retry_after.get(admin_id, 0) > monotonic():
             continue
         try:
-            if file_path and file_path.is_file():
-                await bot.send_document(admin_id, FSInputFile(file_path), caption=text, reply_markup=markup, parse_mode="HTML")
-            else:
-                await bot.send_message(admin_id, text, reply_markup=markup, parse_mode="HTML")
+            await bot.send_message(admin_id, text, reply_markup=markup, parse_mode="HTML")
         except TelegramAPIError:
             retry_after[admin_id] = monotonic() + 60
             logger.warning("Не удалось доставить заявку #%s админу %s", order_id, admin_id, exc_info=True)

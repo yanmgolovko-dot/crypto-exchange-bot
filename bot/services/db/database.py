@@ -2,6 +2,7 @@
 """Основной класс базы данных, объединяющий все репозитории"""
 
 from .client_repository import ClientRepository
+from .desk_repository import DeskRepository
 from .connection import DatabaseConnection
 from .user_repository import UserRepository
 from .order_repository import OrderRepository
@@ -35,6 +36,7 @@ class Database:
     def __init__(self):
         self._connection = DatabaseConnection()
         self.clients = ClientRepository(self._connection)
+        self.desk = DeskRepository(self._connection)
         self.users = UserRepository(self._connection)
         self.orders = OrderRepository(self._connection)
         self.wallets = WalletRepository(self._connection)
@@ -164,15 +166,18 @@ class Database:
         await self._connection.close()
 
     @db_retry()
-    async def clear_all_orders(self) -> bool:
+    async def clear_all_orders(self, expected=None) -> bool:
         await self._backup_db()
         async with self._connection.lock:
             active = await self._connection.conn.execute(
-                "SELECT 1 FROM exchange_orders WHERE status IN ('pending', 'paid', 'processing') "
-                "AND (reserve_wallet_id IS NOT NULL OR payout_wallet_id IS NOT NULL) LIMIT 1"
+                "SELECT 1 FROM exchange_orders WHERE status IN ('pending', 'paid', 'processing') LIMIT 1"
             )
             if await active.fetchone():
                 return False
+            if expected is not None:
+                snapshot = await self._connection.conn.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM exchange_orders")
+                if tuple(await snapshot.fetchone()) != expected:
+                    return False
             await self._connection.conn.execute("UPDATE financial_records SET order_id = NULL WHERE order_id IS NOT NULL")
             await self._connection.conn.execute("DELETE FROM crypto_transactions")
             await self._connection.conn.execute("DELETE FROM promo_usage WHERE order_id IS NOT NULL")

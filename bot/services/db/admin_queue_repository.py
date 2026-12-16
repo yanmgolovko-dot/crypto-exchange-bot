@@ -5,7 +5,9 @@ from .base import BaseRepository
 
 _ACTIVE_QUEUE = """
     FROM admin_order_queue q JOIN exchange_orders o ON o.id = q.order_id
-    WHERE q.closed = 0 AND (
+    WHERE q.closed = 0 AND NOT EXISTS (
+        SELECT 1 FROM desk_cases c WHERE c.kind='o' AND c.ref=o.id AND c.dispute=1
+    ) AND (
         (q.phase = 'details' AND o.status = 'pending') OR
         (q.phase = 'review' AND o.status IN ('paid', 'processing'))
     )
@@ -70,6 +72,12 @@ class AdminQueueRepository(BaseRepository):
             return dict((row[0], row[1]) for row in rows)
 
     async def can_work(self, order_id: int, phase: str) -> bool:
+        async with self.lock:
+            hold = await (await self.conn.execute(
+                "SELECT 1 FROM desk_cases WHERE kind='o' AND ref=? AND dispute=1", (order_id,)
+            )).fetchone()
+        if hold:
+            return False
         head = await self.current(activate=True)
         return not head or (head[1] == order_id and head[2] == phase)
 

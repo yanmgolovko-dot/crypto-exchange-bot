@@ -13,9 +13,9 @@ from .settings import router as settings_router
 from .shop_tariffs import router as shop_tariffs_router
 from .fulfillment import router as fulfillment_router
 from .diagnostic import router as diagnostic_router
-from .tickets import router as tickets_router
 from .broadcast import router as broadcast_router
-from .admins import router as admins_router
+from .access import access
+from .desk import router as desk_router
 from .health import router as health_router
 from .rates import router as rates_router
 from .ref_links import router as ref_links_router
@@ -25,8 +25,11 @@ from .bank import router as bank_router  # <-- ДОБАВЛЕНО
 router = Router()
 from .procurement import router as procurement_router
 
-router.include_router(procurement_router)
+router.message.middleware(access)
+router.callback_query.middleware(access)
+router.include_router(desk_router)
 router.include_router(main_router)
+router.include_router(procurement_router)
 router.include_router(orders_router)
 router.include_router(finance_router)
 router.include_router(funds_router)
@@ -39,9 +42,7 @@ router.include_router(settings_router)
 router.include_router(shop_tariffs_router)
 router.include_router(fulfillment_router)
 router.include_router(diagnostic_router)
-router.include_router(tickets_router)
 router.include_router(broadcast_router)
-router.include_router(admins_router)
 router.include_router(health_router)
 router.include_router(rates_router)
 router.include_router(ref_links_router)

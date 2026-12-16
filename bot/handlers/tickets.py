@@ -4,14 +4,13 @@ import logging
 import os
 import secrets
 from aiogram import Router, F, Bot
-from aiogram.types import Message, CallbackQuery, FSInputFile
+from aiogram.types import Message, CallbackQuery
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.services.ticket_service import ticket_service
 from bot.admin.main import notify_admins
-from bot.config.settings import config
 from bot.utils.cards import card, replace_card
 from bot.utils.helpers import escape_html
 
@@ -161,15 +160,10 @@ async def ticket_first_message(message: Message, state: FSMContext):
             callback_data=f"ticket_exit_dialog_{ticket_id}"
         ).as_markup()
     )
-    admin_text = (
-        f"🆕 <b>Новое обращение #{ticket_id}</b>\n"
-        f"Пользователь: @{escape_html(message.from_user.username or 'N/A')} (ID: {user_id})\n"
-        f"Тема: {escape_html(subject) if subject else 'Без темы'}\n\n"
-        f"{escape_html(first_msg)}"
-    )
+    admin_text = f"Новое обращение №{ticket_id}"
     kb = InlineKeyboardBuilder()
-    kb.button(text="📝 Ответить", callback_data=f"admin_ticket_view_{ticket_id}")
-    await notify_admins(message.bot, admin_text, reply_markup=kb.as_markup())
+    kb.button(text="Открыть обращение", callback_data=f"admin_ticket_view_{ticket_id}")
+    await notify_admins(message.bot, admin_text, reply_markup=kb.as_markup(), support=True)
 
 
 @router.callback_query(F.data == "ticket_list")
@@ -318,28 +312,13 @@ async def handle_dialog_message(message: Message, state: FSMContext, bot: Bot):
         await card(message, "help", "❌ Пожалуйста, отправь текст, документ (PDF) или изображение.")
         return
 
-    await ticket_service.add_message(ticket_id, user_id, False, content, file_path)
+    if not await ticket_service.add_message(ticket_id, user_id, False, content, file_path):
+        await state.clear()
+        return await card(message, "help", "Обращение уже закрыто. Сообщение не отправлено.")
 
-    admin_text = (
-        f"📨 <b>Новый ответ пользователя в тикете #{ticket_id}</b>\n\n"
-        f"{escape_html(content)}"
-    )
-    if file_path:
-        admin_text += "\n\n📎 <i>Файл прикреплён ниже.</i>"
-
-    for admin_id in config.ADMIN_IDS:
-        try:
-            if file_path:
-                input_file = FSInputFile(file_path)
-                if message.document:
-                    await bot.send_document(admin_id, input_file, caption=admin_text, parse_mode="HTML")
-                elif message.photo:
-                    await bot.send_photo(admin_id, input_file, caption=admin_text, parse_mode="HTML")
-            else:
-                await bot.send_message(admin_id, admin_text, parse_mode="HTML")
-        except Exception as e:
-            logger.error(f"Не удалось уведомить админа {admin_id}: {e}")
-
+    kb = InlineKeyboardBuilder()
+    kb.button(text="Открыть обращение", callback_data=f"admin_ticket_view_{ticket_id}")
+    await notify_admins(bot, f"Новый ответ клиента · обращение №{ticket_id}", reply_markup=kb.as_markup(), support=True)
     await card(message, "help", "✅ Сообщение отправлено в тикет.", reply_markup=ticket_user_keyboard(ticket_id, True))
 
 

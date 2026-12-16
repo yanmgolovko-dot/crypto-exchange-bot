@@ -672,6 +672,8 @@ def init_db_sync():
     except Exception as e:
         logger.error(f"Ошибка миграции waiting_network_fee → paid: {e}")
 
+    from .desk_repository import create_desk_tables
+    create_desk_tables(c)
     c.execute("""CREATE TABLE IF NOT EXISTS client_panels (
         bot_id INTEGER NOT NULL, user_id INTEGER NOT NULL, watch_id INTEGER,
         payload BLOB NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,

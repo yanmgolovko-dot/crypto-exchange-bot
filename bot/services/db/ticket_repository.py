@@ -80,17 +80,18 @@ class TicketRepository(BaseRepository):
             return [Ticket(**dict(row)) for row in rows]
 
     @db_retry()
-    async def close_ticket(self, ticket_id: int, closed_by: int) -> bool:
+    async def close_ticket(self, ticket_id: int, closed_by: int, expected_last: Optional[int] = None) -> bool:
         logger.info(f"Закрытие тикета #{ticket_id} пользователем {closed_by}")
         async with self.lock:
-            await self.conn.execute("""
+            cursor = await self.conn.execute("""
                 UPDATE tickets SET status = 'closed', updated_at = CURRENT_TIMESTAMP,
                                     closed_by = ?, closed_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-            """, (closed_by, ticket_id))
+                WHERE id = ? AND status='open' AND
+                    (? IS NULL OR ? = COALESCE((SELECT MAX(id) FROM ticket_messages WHERE ticket_id=tickets.id),0))
+            """, (closed_by, ticket_id, expected_last, expected_last))
             await self.conn.commit()
             logger.debug(f"Тикет #{ticket_id} закрыт")
-            return True
+            return cursor.rowcount == 1
 
     @db_retry()
     async def add_message(self, ticket_id: int, sender_id: int, is_admin: bool,
@@ -99,8 +100,11 @@ class TicketRepository(BaseRepository):
         async with self.lock:
             cursor = await self.conn.execute("""
                 INSERT INTO ticket_messages (ticket_id, sender_id, is_admin, message, file_path)
-                VALUES (?, ?, ?, ?, ?)
-            """, (ticket_id, sender_id, is_admin, message, file_path))
+                SELECT id, ?, ?, ?, ? FROM tickets WHERE id=? AND status='open'
+            """, (sender_id, is_admin, message, file_path,ticket_id))
+            if cursor.rowcount != 1:
+                await self.conn.commit()
+                return 0
             await self.conn.execute("""
                 UPDATE tickets SET updated_at = CURRENT_TIMESTAMP WHERE id = ?
             """, (ticket_id,))
@@ -114,7 +118,7 @@ class TicketRepository(BaseRepository):
         async with self.lock:
             self.conn.row_factory = aiosqlite.Row
             cursor = await self.conn.execute(
-                "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC",
+                "SELECT * FROM ticket_messages WHERE ticket_id = ? ORDER BY created_at ASC, id ASC",
                 (ticket_id,)
             )
             rows = await cursor.fetchall()

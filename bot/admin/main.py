@@ -8,12 +8,11 @@ from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.filters import Command
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
-from datetime import datetime
 
 from bot.services.db import db
 from bot.services.crypto_api import crypto_api
 from bot.config.settings import config
-from bot.utils.helpers import safe_edit_message, escape_html
+from bot.utils.helpers import safe_edit_message
 
 logger = logging.getLogger(__name__)
 router = Router()
@@ -32,7 +31,7 @@ async def is_admin(user_id: int) -> bool:
             return result is not None
 
 
-async def notify_admins(bot: Bot, text: str, reply_markup=None, exclude_id: int = None):
+async def notify_admins(bot: Bot, text: str, reply_markup=None, exclude_id: int = None, *, support=False):
     admin_ids = set(config.ADMIN_IDS)
     try:
         admins_from_db = await db.admins.get_all_admins()
@@ -45,6 +44,9 @@ async def notify_admins(bot: Bot, text: str, reply_markup=None, exclude_id: int 
                 admin_ids.add(row[0])
 
     for admin_id in admin_ids:
+        role,working,_ = await db.desk.staff(admin_id,config.ADMIN_IDS)
+        if not working or (not support and role not in ("owner","admin")):
+            continue
         if exclude_id and admin_id == exclude_id:
             continue
         try:
@@ -68,67 +70,10 @@ async def send_receipt(chat_id, file_path, caption, bot: Bot):
         return False
 
 
-def admin_main_keyboard():
-    """Главная клавиатура админ-панели."""
-    keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="＋ Закупка", callback_data="funding_start")
-    keyboard.button(text="📋 Заявки", callback_data="admin_orders_menu")
-    keyboard.button(text="💰 Финансы", callback_data="admin_finance_menu")
-    keyboard.button(text="💳 Реквизиты", callback_data="admin_bank_menu") # <-- ДОБАВЛЕНА КНОПКА
-    keyboard.button(text="⚙️ Курсы обмена", callback_data="admin_rates_menu")
-    keyboard.button(text="👥 Пользователи", callback_data="admin_users_menu")
-    keyboard.button(text="🔗 Реф. ссылки", callback_data="admin_ref_links_menu")
-    keyboard.button(text="🎰 Мини-игра", callback_data="admin_spin_menu")
-    keyboard.button(text="💎 Кошельки", callback_data="admin_wallets_menu")
-    keyboard.button(text="🎯 Маркетинг", callback_data="admin_marketing_menu")
-    keyboard.button(text="🪄 Фейк-менеджер", callback_data="admin_fake_menu")
-    keyboard.button(text="📢 Рассылка", callback_data="admin_broadcast")
-    keyboard.button(text="⚙️ Настройки", callback_data="admin_settings_menu")
-    keyboard.button(text="🔍 Диагностика", callback_data="admin_diagnostic")
-    keyboard.button(text="📊 Дашборд", callback_data="admin_dashboard")
-    keyboard.button(text="👑 Управление админами", callback_data="admin_manage_admins")
-    keyboard.adjust(2, 2, 2, 2, 2, 2, 2, 1)
-    return keyboard.as_markup()
-
-
-async def _build_admin_main_text() -> str:
-    stats = await db.get_dashboard_stats()
-    online = await db.get_online_users(minutes=5)
-    payment_mode = await db.get_payment_mode()
-    mode_text = "Авто" if payment_mode == 'auto' else "Ручной"
-
-    return (
-        f"🔐 <b>Админ-панель</b>\n\n"
-        f"👥 <b>Пользователи:</b>\n"
-        f"   Всего: {stats['total_users']}\n"
-        f"   Онлайн: {online}\n"
-        f"   Новых за 24ч: {stats['new_users_24h']}\n"
-        f"   Активных за 24ч: {stats['active_users_24h']}\n"
-        f"   Забанено: {stats['banned_users']}\n\n"
-        f"📋 <b>Заявки:</b>\n"
-        f"   Всего: {stats['total_orders']}\n"
-        f"   ⏳ Ожидают оплаты: {stats['pending_orders']}\n"
-        f"   💳 На проверке: {stats['paid_orders']}\n"
-        f"   ✅ Выполнено: {stats['completed_orders']}\n\n"
-        f"💰 <b>Финансы:</b>\n"
-        f"   Оборот: {stats['total_volume']:,.0f} ₽\n"
-        f"   За 24ч: {stats['volume_24h']:,.0f} ₽\n"
-        f"   Комиссия обменника: {stats['total_fees']:,.0f} ₽\n\n"
-        f"🎁 Акций активно: {stats['active_promos']}\n"
-        f"💳 Реквизитов активно: {stats['active_bank_details']}\n\n"
-        f"⚙️ <b>Текущий режим оплаты:</b> {mode_text}"
-    )
-
-
 @router.message(Command("admin"))
 async def cmd_admin(message: Message, state: FSMContext):
-    if not await is_admin(message.from_user.id):
-        await message.answer("⛔ У вас нет доступа к админ-панели.")
-        return
-
-    await state.clear()
-    text = await _build_admin_main_text()
-    await message.answer(text, reply_markup=admin_main_keyboard(), parse_mode="HTML")
+    from .desk import open_desk
+    await open_desk(message, state)
 
 
 @router.callback_query(F.data == "admin_dashboard")
@@ -193,19 +138,4 @@ async def admin_dashboard(callback: CallbackQuery):
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")
 
     await safe_edit_message(callback.message, text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
-    await callback.answer()
-
-
-@router.callback_query(F.data == "admin_back_main")
-async def admin_back_main(callback: CallbackQuery, state: FSMContext):
-    if not await is_admin(callback.from_user.id):
-        await callback.answer("⛔ Нет доступа", show_alert=True)
-        return
-    await state.clear()
-
-    text = await _build_admin_main_text()
-    try:
-        await callback.message.edit_text(text, reply_markup=admin_main_keyboard(), parse_mode="HTML")
-    except Exception:
-        await callback.message.answer(text, reply_markup=admin_main_keyboard(), parse_mode="HTML")
     await callback.answer()

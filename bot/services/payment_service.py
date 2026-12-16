@@ -2,6 +2,7 @@
 """Сервис для работы с оплатой и чеками."""
 
 import os
+import html
 import logging
 from typing import Optional, Dict, Any
 
@@ -78,13 +79,17 @@ class PaymentService:
         :return: True, если сообщение отправлено успешно
         """
         logger.info(f"Отправка введённых реквизитов пользователю {user_id} по заявке #{order_id}")
-        await self.db.set_order_manual_payment_details(order_id, details)
+        if not await self.db.orders.claim_manual_details(order_id, details):
+            return False
+        return await self.deliver_saved_details(bot, order_id, details, user_id)
+
+    async def deliver_saved_details(self, bot: Bot, order_id: int, details: str, user_id: int) -> bool:
 
         try:
             await bot.send_message(
                 user_id,
                 f"💳 <b>Реквизиты для оплаты заявки #{order_id}</b>\n\n"
-                f"{details}\n\n"
+                f"{html.escape(details)}\n\n"
                 f"После оплаты нажмите кнопку ниже, чтобы прикрепить чек.",
                 reply_markup=receipt_keyboard(order_id),
                 parse_mode="HTML"

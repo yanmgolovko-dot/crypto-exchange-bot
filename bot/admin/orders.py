@@ -8,6 +8,7 @@ import asyncio
 from typing import Optional
 from bot.utils.brand import send_screen
 from aiogram import Router, F, Bot
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
@@ -58,7 +59,7 @@ def get_explorer_url(crypto_type: str, tx_hash) -> Optional[str]:
         return f"https://tronscan.org/#/transaction/{tx_hash}"
     return None
 
-@router.callback_query(F.data == "admin_orders_menu")
+@router.callback_query(F.data == "admin_orders_legacy")
 async def admin_orders_menu(callback: CallbackQuery):
     admin_id = callback.from_user.id
     if not await is_admin(admin_id):
@@ -77,7 +78,8 @@ async def admin_orders_menu(callback: CallbackQuery):
     keyboard.button(text="✅ Выполненные", callback_data="admin_orders_completed")
     keyboard.button(text="❌ Отмененные", callback_data="admin_orders_cancelled")
     keyboard.button(text="🔍 Найти заявку", callback_data="admin_orders_search")
-    keyboard.button(text="🗑 Очистить все заявки", callback_data="admin_orders_clear_all")
+    if admin_id in config.ADMIN_IDS:
+        keyboard.button(text="🗑 Очистить все заявки", callback_data="admin_orders_clear_all")
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")
     keyboard.adjust(*((1, 2, 2, 1, 1) if head else (2, 2, 1, 1)))
 
@@ -299,41 +301,6 @@ async def admin_orders_search_by_id(message: Message, state: FSMContext, bot: Bo
     await message.answer(text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
     await state.clear()
 
-@router.callback_query(F.data == "admin_orders_clear_all")
-async def admin_orders_clear_confirm(callback: CallbackQuery):
-    admin_id = callback.from_user.id
-    if not await is_admin(admin_id):
-        await callback.answer("⛔ Нет доступа", show_alert=True)
-        return
-
-    text = (
-        "⚠️ <b>Очистка всех заявок</b>\n\n"
-        "Это удалит ВСЕ заявки из базы данных, включая ожидающие, выполненные и отменённые.\n"
-        "Финансовые записи и транзакции останутся.\n\n"
-        "Вы уверены?"
-    )
-
-    keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="✅ Да, удалить всё", callback_data="admin_orders_clear_execute")
-    keyboard.button(text="❌ Нет", callback_data="admin_orders_menu")
-    keyboard.adjust(2)
-
-    await callback.message.edit_text(text, reply_markup=keyboard.as_markup(), parse_mode="HTML")
-    await callback.answer()
-
-@router.callback_query(F.data == "admin_orders_clear_execute")
-async def admin_orders_clear_execute(callback: CallbackQuery):
-    admin_id = callback.from_user.id
-    if not await is_admin(admin_id):
-        await callback.answer("⛔ Нет доступа", show_alert=True)
-        return
-
-    if not await db.clear_all_orders():
-        await callback.answer("Есть заявка с активным резервом или выплатой.", show_alert=True)
-        return
-    await callback.answer("✅ Все заявки удалены", show_alert=True)
-    await admin_orders_menu(callback)
-
 @router.callback_query(F.data.startswith("admin_order_manage_"))
 async def admin_order_manage(callback: CallbackQuery, bot: Bot):
     admin_id = callback.from_user.id
@@ -546,6 +513,13 @@ async def admin_request_receipt(callback: CallbackQuery, bot: Bot):
         logger.error(f"[ADMIN {admin_id}] Ошибка отправки напоминания: {e}")
         await callback.answer(f"❌ Ошибка: {e}", show_alert=True)
 
+async def order_prompt(callback, order_id, text):
+    buttons = InlineKeyboardBuilder().button(
+        text="‹ К заявке", callback_data=f"admin_order_manage_{order_id}"
+    ).as_markup()
+    await safe_edit_message(callback.message, text, reply_markup=buttons, parse_mode="HTML")
+
+
 @router.callback_query(F.data.startswith("admin_msg_"))
 async def admin_msg_start(callback: CallbackQuery, state: FSMContext):
     admin_id = callback.from_user.id
@@ -562,7 +536,7 @@ async def admin_msg_start(callback: CallbackQuery, state: FSMContext):
     await state.update_data(msg_user_id=order.user_id, msg_order_id=order_id)
     await state.set_state(AdminStates.sending_message_to_user)
 
-    await callback.message.answer("💬 Введите сообщение для отправки клиенту (или отправьте /cancel для отмены):")
+    await order_prompt(callback, order_id, "💬 Введите сообщение для отправки клиенту (или отправьте /cancel для отмены):")
     await callback.answer()
 
 @router.message(AdminStates.sending_message_to_user)
@@ -612,7 +586,7 @@ async def admin_p2p_address_start(callback: CallbackQuery, state: FSMContext):
     await state.update_data(p2p_order_id=order_id)
     await state.set_state(AdminStates.entering_p2p_wallet_address)
 
-    await callback.message.answer(
+    await order_prompt(callback, order_id,
         f"🏦 Введите <b>адрес вашего кошелька</b> для приёма {order.crypto_type} ({order.network}), "
         f"чтобы отправить его клиенту.\n\n"
         f"Сумма: <b>{order.amount_crypto:.8f} {order.crypto_type}</b>\n"
@@ -628,7 +602,7 @@ async def admin_p2p_address_finish(message: Message, state: FSMContext, bot: Bot
         await state.clear()
         return
 
-    address = message.text.strip()
+    address = (message.text or "").strip()
     data = await state.get_data()
     order_id = data.get('p2p_order_id')
     order = await db.get_order(order_id)
@@ -641,14 +615,26 @@ async def admin_p2p_address_finish(message: Message, state: FSMContext, bot: Bot
     if not await allow_queue_action(message, db, order_id, "details"):
         return
 
-    kb = InlineKeyboardBuilder()
     from bot.services.validator import valid_destination
     if order.status != "pending" or order.order_type != "p2p_sell" or not valid_destination(address, order.crypto_type):
         await message.answer("Проверь статус заявки, адрес и сеть.")
         return
-    await db.set_order_manual_payment_details(order.id, address)
+    if not await db.orders.claim_manual_details(order.id, address):
+        await state.clear()
+        return await message.answer("Заявка изменилась. Откройте её заново.")
+    await state.clear()
+    try:
+        await deliver_p2p_address(bot, order, address)
+    except TelegramAPIError:
+        return await message.answer("Доставка не подтверждена. Повторите отправку из карточки заявки.")
+    await db.admin_queue.close_details(order.id)
+    await message.answer("✅ Адрес отправлен клиенту. Ожидайте ввода хеша от клиента.")
+
+
+async def deliver_p2p_address(bot, order, address):
+    kb = InlineKeyboardBuilder()
     kb.button(text="📤 Я оплатил (Ввести хеш)", callback_data=f"p2p_client_confirm_tx_{order.id}")
-    
+
     await bot.send_message(
         order.user_id,
         f"🏦 <b>Адрес для отправки {order.crypto_type} по заявке #{order.public_order_number}</b>\n\n"
@@ -659,11 +645,7 @@ async def admin_p2p_address_finish(message: Message, state: FSMContext, bot: Bot
         parse_mode="HTML"
     )
 
-    await db.admin_queue.close_details(order.id)
-    await message.answer(f"✅ Адрес отправлен клиенту. Ожидайте ввода хеша от клиента.")
-    await state.clear()
 
-@router.callback_query(F.data.startswith("admin_approve_"))
 async def admin_approve_order(
     callback: CallbackQuery,
     state: FSMContext,
@@ -681,7 +663,9 @@ async def admin_approve_order(
         await callback.answer("❌ Заявка не найдена", show_alert=True)
         return
 
-    if order.status == "paid" and not await allow_queue_action(callback, db, order_id, "review"):
+    if order.status != "paid":
+        return await callback.answer("Заявка уже изменилась.", show_alert=True)
+    if not await allow_queue_action(callback, db, order_id, "review"):
         return
 
     # ---- ЛОГИКА ДЛЯ P2P SELL ----
@@ -848,7 +832,7 @@ async def admin_approve_order(
             f"Формат: {_tx_hash_hint(order.crypto_type)}\n\n"
             f"После ввода хеша пользователь получит ссылку для отслеживания.\nДля отмены введите /cancel"
         )
-        await callback.message.answer(admin_text, parse_mode="HTML")
+        await order_prompt(callback, order_id, admin_text)
         await state.set_state(AdminStates.waiting_tx_hash)
         await callback.answer()
 
@@ -869,7 +853,7 @@ async def admin_start_tx_hash_input(callback: CallbackQuery, state: FSMContext):
         return
 
     await state.update_data(confirming_order_id=order_id, confirming_admin=admin_id)
-    await callback.message.answer(
+    await order_prompt(callback, order_id,
         f"✏️ <b>Введите хеш транзакции для заявки #{order.public_order_number or order.id}</b>\n\n"
         f"Кошелёк получателя: <code>{html.escape(order.crypto_address)}</code>\n"
         f"Сумма: {order.amount_crypto:.8f} {order.crypto_type}\n"
@@ -947,7 +931,6 @@ async def admin_manual_complete(callback: CallbackQuery):
     await callback.answer("Для завершения заявки укажите хеш транзакции.", show_alert=True)
 
 
-@router.callback_query(F.data.startswith("admin_reject_"))
 async def admin_reject_order(callback: CallbackQuery, bot: Bot, admin_order_service: AdminOrderService):
     admin_id = callback.from_user.id
     if not await is_admin(admin_id):
@@ -990,7 +973,7 @@ async def admin_enter_payment_details_start(callback: CallbackQuery, state: FSMC
     await state.update_data(manual_order_id=order_id)
     await state.set_state(AdminStates.entering_manual_payment_details)
 
-    await callback.message.answer(
+    await order_prompt(callback, order_id,
         f"💳 Введите платёжные реквизиты для заявки #{order.public_order_number or order.id}.\n"
         f"Например: карта, номер телефона, имя получателя, банк и т.д.\n\n"
         f"Отправьте текст (или /cancel для отмены):"
@@ -1002,8 +985,7 @@ async def admin_enter_payment_details_finish(
     message: Message,
     state: FSMContext,
     bot: Bot,
-    payment_service: PaymentService,
-    admin_order_service: AdminOrderService
+    payment_service: PaymentService
 ):
     admin_id = message.from_user.id
     if message.text == "/cancel":
@@ -1027,8 +1009,9 @@ async def admin_enter_payment_details_finish(
     if not await allow_queue_action(message, db, order_id, "details"):
         return
 
-    details = message.text
-    await admin_order_service.send_payment_details(order_id, details, order.user_id)
+    details = (message.text or "").strip()
+    if not details or len(details) > 1000:
+        return await message.answer("Введите реквизиты текстом до 1000 символов.")
     success = await payment_service.process_manual_payment_details(
         order_id=order_id, details=details, user_id=order.user_id, username=order.username, bot=bot
     )
@@ -1037,6 +1020,6 @@ async def admin_enter_payment_details_finish(
         safe_username = html.escape(order.username) if order.username else str(order.user_id)
         await message.answer(f"✅ Реквизиты отправлены пользователю @{safe_username}.")
     else:
-        await message.answer("❌ Не удалось отправить реквизиты.")
+        await message.answer("Доставка не подтверждена. Проверьте карточку заявки.")
 
     await state.clear()
