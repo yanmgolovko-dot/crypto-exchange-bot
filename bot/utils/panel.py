@@ -28,6 +28,17 @@ def keyboard(*rows):
     return InlineKeyboardMarkup(inline_keyboard=[[button(*item) for item in row] for row in rows])
 
 
+async def retire_panel(bot, uid, mid):
+    """Only retire the previous tracked panel after its replacement was saved."""
+    try:
+        await bot.delete_message(chat_id=uid, message_id=mid)
+    except TelegramAPIError:
+        try:
+            await bot.edit_message_reply_markup(chat_id=uid, message_id=mid, reply_markup=None)
+        except TelegramAPIError:
+            log.info("Previous panel already unavailable")
+
+
 class Panel:
     def __init__(self, bot, uid, repo, data):
         self.bot = bot
@@ -35,6 +46,7 @@ class Panel:
         self.repo = repo
         self.data = data
         self.rendered = False
+        self.move_to_bottom = False
         self.watch = None
 
     @classmethod
@@ -116,7 +128,7 @@ class Panel:
             self.data.pop("order_focus", None)
         opts = dict(chat_id=self.uid, reply_markup=markup)
         result = None
-        if old_id:
+        if old_id and not self.move_to_bottom:
             try:
                 if photo:
                     result = await self.bot.edit_message_media(
@@ -144,17 +156,10 @@ class Panel:
         new_id = getattr(result, "message_id", old_id)
         self.data.update(message=new_id, actions=actions, scene=scene, photo=bool(photo), watch=self.watch)
         self.rendered = True
+        self.move_to_bottom = False
         await self.save()
         if old_id and old_id != new_id:
-            try:
-                await self.bot.delete_message(chat_id=self.uid, message_id=old_id)
-            except TelegramAPIError:
-                try:
-                    await self.bot.edit_message_reply_markup(
-                        chat_id=self.uid, message_id=old_id, reply_markup=None
-                    )
-                except TelegramAPIError:
-                    log.info("Previous client panel already unavailable")
+            await retire_panel(self.bot, self.uid, old_id)
         return result
 
     async def change_buttons(self, source):

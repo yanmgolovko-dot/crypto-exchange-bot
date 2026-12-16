@@ -152,7 +152,10 @@ async def chat(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_single_panel(chat):
-    assert chat.out == 2 and 1001 in chat.deleted
+    assert chat.out == 2 and 1001 not in chat.deleted
+    menu = next(call for call in chat.calls if isinstance(call, SendMessage)).reply_markup
+    assert menu.is_persistent and menu.resize_keyboard and not menu.one_time_keyboard
+    assert [[b.text for b in row] for row in menu.keyboard] == [["🏠 Главное меню"]]
     old = await chat.key("shop:BTC")
     for action in (
         "user_back_profile",
@@ -551,3 +554,101 @@ async def test_bad_coupon_keeps_editing_available_until_explicit_skip(chat):
     assert await chat.key("keypad:0")
     assert not await db.get_user_orders(chat.id)
     assert (await db.get_coupon("REAL")).used_count == 0
+
+
+@pytest.mark.asyncio
+async def test_reply_home_moves_to_latest_without_touching_orders(chat):
+    await chat.click("shop:BTC")
+    old_token = await chat.key("currency_")
+    previous = chat.message.message_id
+    oid = await db.orders.create_order(chat.id, "buyer", "BTC", 2500, 0.0001, 2300000, 20, BTC)
+    chat.restart()
+    chat.calls.clear()
+    await chat.send("🏠 Главное меню")
+    assert chat.message.message_id != previous
+    assert isinstance(chat.calls[0], SendPhoto)
+    assert previous in chat.deleted and chat.n in chat.deleted
+    assert not any(isinstance(c, (EditMessageMedia, EditMessageText)) for c in chat.calls)
+    saved = await db.clients.load(chat.actor.id, chat.id)
+    assert saved["scene"] == "home" and not saved.get("shop") and not saved.get("form")
+    assert f"user_order_details_{oid}" in saved["actions"].values()
+    assert "user_admin_panel" not in saved["actions"].values()
+    assert (await db.get_order(oid)).status == "pending"
+    await chat.click(token=old_token)
+    assert isinstance(chat.calls[-1], AnswerCallbackQuery)
+    assert chat.id not in exchange.user_managers
+    before = chat.out
+    await chat.click("user_bonus")
+    assert chat.out == before
+
+
+@pytest.mark.asyncio
+async def test_repeat_start_replaces_both_old_messages(chat):
+    chat.calls.clear()
+    await chat.send("/start")
+    assert isinstance(chat.calls[0], SendMessage) and chat.calls[0].reply_markup.is_persistent
+    assert isinstance(chat.calls[1], SendPhoto)
+    assert {1001, 1002}.issubset(chat.deleted)
+    assert not {1003, 1004}.intersection(chat.deleted)
+    data = await db.clients.load(chat.actor.id, chat.id)
+    assert data["home_keyboard"] == 1003 and data["message"] == 1004
+
+
+@pytest.mark.asyncio
+async def test_home_in_admin_prompt_is_not_customer_message(chat, monkeypatch):
+    monkeypatch.setattr(config, "ADMIN_IDS", [chat.id])
+    await chat.send("/admin")
+    desk_mid, keys, *_ = await db.desk.panel(chat.actor.id, chat.id)
+    await chat.click(token=next(k for k, v in keys.items() if v == "find"))
+    await chat.send("🏠 Главное меню")
+    assert "user_admin_panel" in (await chat.keys()).values()
+    assert desk_mid not in chat.deleted
+    await chat.click("user_admin_panel")
+    current_mid, *_ = await db.desk.panel(chat.actor.id, chat.id)
+    assert current_mid != desk_mid and desk_mid in chat.deleted
+
+
+@pytest.mark.asyncio
+async def test_old_panel_migrates_on_inline_home(chat):
+    await chat.click("user_bonus")
+    data = await db.clients.load(chat.actor.id, chat.id)
+    data.pop("home_keyboard")
+    data["keyboard_removed"] = True
+    await db.clients.save(chat.actor.id, chat.id, data)
+    await chat.click("user_back_main")
+    data = await db.clients.load(chat.actor.id, chat.id)
+    assert data["home_keyboard"] == 1003 and data["message"] == 1004
+    await chat.click("user_bonus")
+    await chat.click("user_back_main")
+    assert chat.out == 4
+
+
+@pytest.mark.asyncio
+async def test_old_home_cannot_be_deleted(chat, monkeypatch):
+    prior = chat.message.message_id
+    transport = chat.transport
+
+    async def keep_old(bot, method, **kwargs):
+        if isinstance(method, DeleteMessage) and method.message_id == prior:
+            raise TelegramBadRequest(method, "message can't be deleted")
+        if isinstance(method, EditMessageReplyMarkup):
+            assert method.message_id == prior and not method.reply_markup
+            chat.calls.append(method)
+            return True
+        return await transport(bot, method, **kwargs)
+
+    monkeypatch.setattr(chat.main.bot, "session", AsyncMock(side_effect=keep_old))
+    await chat.send("🏠 Главное меню")
+    assert any(isinstance(c, EditMessageReplyMarkup) for c in chat.calls)
+    assert chat.message.message_id != prior
+    assert (await db.clients.load(chat.actor.id, chat.id))["message"] == chat.message.message_id
+
+
+@pytest.mark.asyncio
+async def test_button_exits_ticket_without_reply(chat):
+    await chat.click("grand_help")
+    await chat.click("support_entry")
+    await chat.click("ticket_new")
+    await chat.send("🏠 Главное меню")
+    assert not await db.desk.rows("SELECT * FROM tickets")
+    assert await chat.key("shop:BTC")

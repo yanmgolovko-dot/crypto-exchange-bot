@@ -1,5 +1,6 @@
 # bot/admin/__init__.py
 from aiogram import Router
+from bot.keyboards.reply import home_input
 from .main import router as main_router
 from .orders import router as orders_router
 from .finance import router as finance_router
@@ -25,6 +26,8 @@ from .bank import router as bank_router  # <-- ДОБАВЛЕНО
 router = Router()
 from .procurement import router as procurement_router
 
+# A menu press must never become a support reply, a broadcast, or a financial input.
+router.message.filter(lambda message: not home_input(message))
 router.message.middleware(access)
 router.callback_query.middleware(access)
 router.include_router(desk_router)

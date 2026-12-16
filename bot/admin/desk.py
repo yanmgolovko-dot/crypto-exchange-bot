@@ -11,6 +11,7 @@ from bot.services.db import db
 from bot.config.settings import config
 from bot.services.db.desk_repository import ROLES, FULL
 from .access import deny
+from bot.utils.panel import retire_panel
 
 router = Router()
 HOME = ("⌂ Админ-панель", "home")
@@ -54,6 +55,7 @@ def amount(value):
 class Desk:
     def __init__(self, event, state):
         self.event = event
+        self.move_to_bottom = False
         self.uid = event.from_user.id
         self.bot = event.bot
         self.state = state
@@ -93,6 +95,9 @@ class Desk:
             reply_markup=InlineKeyboardMarkup(inline_keyboard=markup),
             disable_web_page_preview=True,
         )
+        old_mid = self.mid if self.move_to_bottom else None
+        if old_mid:
+            self.mid = None
         if self.mid:
             try:
                 await self.bot.edit_message_text(message_id=self.mid, **opts)
@@ -106,6 +111,9 @@ class Desk:
         if not self.mid:
             self.mid = (await self.bot.send_message(**opts)).message_id
         await db.desk.save_panel(self.bot.id, self.uid, self.mid, buttons, self.origin)
+        self.move_to_bottom = False
+        if old_mid and old_mid != self.mid:
+            await retire_panel(self.bot, self.uid, old_mid)
 
     async def home(self):
         from bot.handlers.exchange import user_managers
@@ -360,7 +368,13 @@ async def open_desk(event, state):
     desk = await Desk(event, state).load()
     if not desk.role:
         return
+    desk.move_to_bottom = True
     await desk.home()
+    if (event.text or "").split(" ", 1)[0].split("@")[0] == "/admin":
+        try:
+            await event.delete()
+        except TelegramAPIError:
+            pass
 
 
 @router.callback_query(F.data.in_({"admin_orders_clear_all", "admin_orders_clear_execute"}))
@@ -383,6 +397,8 @@ async def open_desk(event, state):
 async def open_screen(callback: CallbackQuery, state, **services):
     desk = await Desk(callback, state).load()
     raw = callback.data
+    # Opening an order or ticket from a notification should bring the desk into view.
+    desk.move_to_bottom = callback.message.message_id != desk.mid
     from .desk_staff import LEGACY
 
     if raw.startswith("admin_orders_clear_"):
@@ -434,7 +450,7 @@ async def open_screen(callback: CallbackQuery, state, **services):
     await desk.route(action, services)
 
 
-@router.message(DeskInput.text, ~F.text.startswith("/start"))
+@router.message(DeskInput.text, ~F.text.startswith(("/start", "/admin")))
 async def typed(message: Message, state):
     data = await state.get_data()
     desk = await Desk(message, state).load()

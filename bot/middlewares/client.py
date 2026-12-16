@@ -5,7 +5,9 @@ from dataclasses import asdict
 from time import time
 
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove
+from aiogram.types import CallbackQuery, Message
+
+from bot.keyboards.reply import HOME_BUTTON, home_input, home_keyboard
 
 from bot.services.db import db
 from bot.services.db.order_repository import AlreadySubmitted, DiscountUnavailable
@@ -150,8 +152,10 @@ async def client_panel(handler, event, data):
         try:
             from bot.handlers.exchange import user_managers
 
-            expired = await _restore(panel, state, data)
-            start = not cb and (message.text or "").split(" ", 1)[0].split("@")[0] in ("/start", "/cancel")
+            home = not cb and home_input(message)
+            start = home or (not cb and (message.text or "").split(" ", 1)[0].split("@")[0] == "/cancel")
+            expired = False if start else await _restore(panel, state, data)
+            panel.move_to_bottom = start or (cb and message.message_id != panel.data.get("message"))
             if expired and not start and action not in _HOME:
                 await panel.draw(
                     "orders",
@@ -203,13 +207,17 @@ async def client_panel(handler, event, data):
                     )
                 )
             )
-            if start and not panel.data.get("keyboard_removed"):
-                # Telegram requires a separate ReplyKeyboardRemove before attaching inline buttons.
-                marker = await message.answer(
-                    "Открываю меню…", reply_markup=ReplyKeyboardRemove(), disable_notification=True
+            # Telegram cannot attach a reply keyboard and inline buttons to one message.
+            # Keep its host alive. Only /start reinstalls it after the chat was cleared.
+            previous_host = panel.data.get("home_keyboard")
+            if (home and message.text != HOME_BUTTON) or (action == "user_back_main" and not previous_host):
+                panel.move_to_bottom = True
+                host = await message.answer(
+                    "🏠 Кнопка внизу чата вернёт меню к последним сообщениям.",
+                    reply_markup=home_keyboard(), disable_notification=True,
                 )
-                await _remove(marker)
-                panel.data["keyboard_removed"] = True
+                panel.data["home_keyboard"] = host.message_id
+                panel.data.pop("keyboard_removed", None)
             try:
                 result = await handler(event, data)
             except DiscountUnavailable:
@@ -227,6 +235,11 @@ async def client_panel(handler, event, data):
                 if cb:
                     await event.answer()
             await _checkpoint(panel, state)
+            if panel.rendered and previous_host and previous_host != panel.data.get("home_keyboard"):
+                try:
+                    await bot.delete_message(chat_id=uid, message_id=previous_host)
+                except TelegramAPIError:
+                    log.info("Previous keyboard message could not be removed")
             if cleanup and panel.rendered:
                 await _remove(message)
             return result

@@ -14,6 +14,7 @@ from bot.services.user_service import UserService
 from bot.services.acquisition import SHOP_ROUTES, parse_campaign_link
 from bot.services.coupon_service import coupon_service
 from bot.keyboards import exchange_crypto_select_keyboard
+from bot.keyboards.reply import HOME_BUTTON
 from bot.services.db import db
 from bot.utils.helpers import escape_html
 
@@ -61,6 +62,9 @@ async def show_home(message: Message, first_name: str, *, edit=False):
     markup = get_mode_selection_keyboard(private=message.chat.type == "private")
     panel = current.get()
     if panel:
+        from bot.admin.main import is_admin
+        if await is_admin(panel.uid):
+            markup.inline_keyboard.append([button("👑 Админ-панель", "user_admin_panel")])
         orders = await db.get_user_orders(panel.uid, limit=1, scope="active")
         if orders:
             order = orders[0]
@@ -101,6 +105,11 @@ async def _is_p2p_enabled() -> bool:
     except Exception as e:
         logger.warning(f"Не удалось прочитать exchange_enabled: {e}")
         return False
+
+
+@router.message(F.text == HOME_BUTTON)
+async def return_home(message: Message):
+    await show_home(message, message.from_user.first_name)
 
 
 @router.message(CommandStart())

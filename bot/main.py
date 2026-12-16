@@ -45,6 +45,7 @@ from bot.services.admin_finance_service import AdminFinanceService
 from bot.services.partner_service import partner_service
 from bot.services.expire_service import ExpireService
 from bot.handlers import router as user_router
+from bot.keyboards.reply import home_keyboard
 from bot.admin import router as admin_router
 
 from bot.middlewares.rate_limit import RateLimitMiddleware
@@ -249,7 +250,7 @@ async def on_startup():
                 f"Время: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n"
                 f"Загрузка: {elapsed:.2f} сек\n"
                 f"Уровень логов: {db_log_level}",
-                parse_mode="HTML"
+                parse_mode="HTML", reply_markup=home_keyboard(),
             )
             print(f"🟢 Уведомление отправлено админу {admin_id}")
         except Exception as e:

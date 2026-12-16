@@ -94,8 +94,11 @@ async def test_desk_one_message_and_search(desk):
     await desk.click(token=old)
     assert isinstance(desk.calls[-1], AnswerCallbackQuery)
     assert "A &amp; B" in desk.screen
-    await desk.send("/admin")
     assert desk.out == 1
+    old_mid = desk.message.message_id
+    await desk.send("/admin")
+    assert desk.out == 2 and desk.message.message_id != old_mid
+    assert any(isinstance(c, DeleteMessage) and c.message_id==old_mid for c in desk.calls)
     assert (await db.clients.load(desk.actor.id, desk.id))["scene"] == "home"
     assert (await db.desk.case("o", oid))[0] == desk.id
 
@@ -403,3 +406,17 @@ async def test_procurement_resume_old_fee_prompt(desk, stage):
     await desk.click(token=f"procure_open_{oid}")
     assert (await db.procurements.get(oid))["stage"] == stage + 1
     assert "поступило" in desk.screen and "комисси" not in desk.screen.lower()
+
+
+@pytest.mark.asyncio
+async def test_notification_opens_order_at_bottom(desk):
+    oid = await make_order("shop")
+    await desk.send("/admin")
+    prior = desk.message.message_id
+    notice = prior + 100
+    desk.message = desk.message.model_copy(update={"message_id": notice}).as_(desk.main.bot)
+    await desk.click(token=f"admin_order_manage_{oid}")
+    assert desk.out == 2 and f"№{oid}" in desk.screen
+    deleted = [c.message_id for c in desk.calls if isinstance(c, DeleteMessage)]
+    assert prior in deleted and notice not in deleted
+    assert (await db.get_order(oid)).status == "paid"

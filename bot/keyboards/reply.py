@@ -4,6 +4,24 @@
 from aiogram.types import ReplyKeyboardMarkup, KeyboardButton
 
 
+HOME_BUTTON = "🏠 Главное меню"
+
+
+def home_keyboard() -> ReplyKeyboardMarkup:
+    return ReplyKeyboardMarkup(
+        keyboard=[[KeyboardButton(text=HOME_BUTTON)]],
+        resize_keyboard=True,
+        is_persistent=True,
+        one_time_keyboard=False,
+    )
+
+
+def home_input(message) -> bool:
+    """Reserve these inputs before any staff or customer form consumes them."""
+    text = message.text or ""
+    return text == HOME_BUTTON or text.split(" ", 1)[0].split("@", 1)[0] == "/start"
+
+
 def main_menu_keyboard() -> ReplyKeyboardMarkup:
     """
     Главное меню покупки BTC и LTC.
