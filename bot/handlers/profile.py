@@ -13,11 +13,10 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.utils.cards import card, replace_card
+from bot.utils.panel import current
 from bot.services.db import db
-from bot.services.crypto_api import crypto_api
 from bot.services.coupon_service import coupon_service
 from bot.services.review_service import review_service
-from bot.services.partner_service import partner_service
 from bot.admin.main import is_admin
 from bot.utils.helpers import escape_html
 from bot.utils.qr_generator import generate_qr_bytes
@@ -43,6 +42,8 @@ async def get_user_profile_keyboard(user_id: int):
     kb.button(text="🔗 Пригласить друзей", callback_data="user_referral")
     kb.button(text="⚙️ Настройки", callback_data="user_settings")
 
+    kb.button(text="Мои адреса", callback_data="book:list")
+    kb.button(text="Избранное", callback_data="nav:favorites")
     partner = await db.partners.get_partner(user_id)
     if partner and partner.is_active:
         kb.button(text="🤝 Партнёрский кабинет", callback_data="user_partner_cabinet")
@@ -54,7 +55,7 @@ async def get_user_profile_keyboard(user_id: int):
         kb.button(text="💎 Grand Chat", callback_data="user_vip_chat")
     kb.button(text="🔙 Главное меню", callback_data="user_back_main")
 
-    layout = [2, 2, 2, 2]
+    layout = [2, 2, 2, 2, 2]
     if partner and partner.is_active:
         layout.append(1)
     if await is_admin(user_id):
@@ -213,7 +214,8 @@ async def user_admin_panel(callback: CallbackQuery, state: FSMContext):
         await callback.answer("⛔ Нет доступа к админ-панели.", show_alert=True)
         return
     from bot.admin.main import cmd_admin
-    await cmd_admin(callback.message, state)
+    from .navigation import as_customer
+    await cmd_admin(as_customer(callback), state)
     await callback.answer()
 
 
@@ -279,6 +281,7 @@ async def user_bonus(callback: CallbackQuery):
     keyboard = InlineKeyboardBuilder()
     if partner and partner.is_active:
         keyboard.button(text="🤝 Партнёрский кабинет", callback_data="user_partner_cabinet")
+    keyboard.button(text="🎰 Колесо фортуны", callback_data="spin:go")
     keyboard.button(text="🔗 Реферальная программа", callback_data="user_referral")
     keyboard.button(text="🔙 Назад", callback_data="user_back_profile")
     keyboard.adjust(1)
@@ -407,7 +410,7 @@ async def user_referral(callback: CallbackQuery):
         qr_buf = generate_qr_bytes(referral_link)
         if qr_buf:
             photo = BufferedInputFile(qr_buf.read(), filename=f"ref_{user.user_id}.png")
-            await callback.message.answer_photo(photo=photo, caption=caption, reply_markup=kb.as_markup(), parse_mode="HTML")
+            await current.get().draw("invite", caption, kb.as_markup(), custom_photo=photo)
         else:
             await callback.answer("QR-код недоступен. Скопируй ссылку из сообщения.", show_alert=True)
             return

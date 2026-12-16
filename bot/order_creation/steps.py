@@ -4,6 +4,8 @@
 """
 
 import asyncio
+from bot.keyboards.digits import number_pad, valid_number
+from bot.utils.panel import current, keyboard as inline_rows
 import logging
 from secrets import token_hex
 from time import monotonic
@@ -14,20 +16,16 @@ from aiogram.fsm.context import FSMContext
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .dto import OrderCreationData
-from .exceptions import ValidationError, StepError
-from .validators import validate_amount_rub, validate_crypto_address_for_type, validate_promo_code_format
+from .exceptions import StepError
+from .validators import validate_amount_rub, validate_crypto_address_for_type
 from bot.utils.cards import card, replace_card
 from bot.services.customer_queue import customer_queue_note
 from bot.keyboards import (
     crypto_select_keyboard,
     currency_choice_keyboard,
     amount_select_keyboard,
-    cancel_creation_keyboard,
     receipt_keyboard,
     order_info_keyboard,
-    admin_order_keyboard,
-    receipt_received_keyboard,
-    main_menu_keyboard,
     coupons_selection_keyboard
 )
 from bot.config.settings import config
@@ -83,8 +81,8 @@ class SelectCryptoStep(OrderCreationStep):
             await callback.answer()
             return True
         elif callback.data == "back_to_main":
-            await callback.message.delete()
-            await callback.message.answer("Главное меню:", reply_markup=main_menu_keyboard())
+            from bot.handlers.start import show_home
+            await show_home(callback.message, callback.from_user.first_name, edit=True)
             await callback.answer()
             return True
         return False
@@ -97,7 +95,7 @@ class SelectCryptoStep(OrderCreationStep):
 
 class SelectCurrencyStep(OrderCreationStep):
     def _prompt(self) -> str:
-        return f"<b>Покупка {self.data.crypto_type}</b>\n\nВ чём хочешь указать сумму?"
+        return f"<b>1/4 · Покупка {self.data.crypto_type}</b>\n\nВ чём хочешь указать сумму?"
 
     async def send_prompt(self, message: Message):
         await card(message, "amount", self._prompt(), reply_markup=currency_choice_keyboard(self.data.crypto_type))
@@ -161,14 +159,17 @@ class EnterAmountRubStep(OrderCreationStep):
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         try:
-            amount = float(message.text.replace(",", "."))
+            raw = message.text.replace(",", ".").replace(" ", "")
+            if not valid_number(raw, 2):
+                raise ValueError
+            amount = float(raw)
             if amount <= 0: raise ValueError
         except ValueError:
-            await message.answer("❌ Введи корректное положительное число.")
+            await card(message, "amount", "Введи корректное положительное число.", reply_markup=number_pad("back_to_currency"))
             return False
         is_valid, error_msg = await validate_amount_rub(amount, services['db'])
         if not is_valid:
-            await message.answer(f"❌ {error_msg}")
+            await card(message, "amount", html.escape(error_msg), reply_markup=number_pad("back_to_currency"))
             return False
         self.data.amount = amount
         return True
@@ -186,8 +187,10 @@ class EnterAmountRubStep(OrderCreationStep):
         elif callback.data.startswith("custom_amount_"):
             min_net = float(await services['db'].get_setting('min_amount', str(config.MIN_AMOUNT)))
             max_net = float(await services['db'].get_setting('max_amount', str(config.MAX_AMOUNT)))
-            text = f"✏️ Введи желаемую сумму получения в рублях\n\nМинимум: {min_net:,.0f} ₽\nМаксимум: {max_net:,.0f} ₽\n\nВведи целое число:"
-            await replace_card(callback.message, "amount", text)
+            text = f"✏️ Введи желаемую сумму получения в рублях\n\nМинимум: {min_net:,.0f} ₽\nМаксимум: {max_net:,.0f} ₽\n\nМожно указать копейки."
+            if current.get():
+                current.get().data["digits"] = ""
+            await replace_card(callback.message, "amount", text, reply_markup=number_pad("back_to_currency"))
             await callback.answer()
             return False
         elif callback.data == "back_to_currency":
@@ -216,19 +219,24 @@ class EnterAmountCryptoStep(OrderCreationStep):
             raise StepError("Не удалось получить курс. Попробуй позже.")
         self.data.rate = rate
         text = f"💰 Покупка {self.data.crypto_type}\n\nКурс покупки: {rate:,.0f} ₽\n\nВведи количество {self.data.crypto_type}, которое хочешь получить (например, 0.001):"
-        await replace_card(message, "amount", text)
+        if current.get():
+            current.get().data["digits"] = ""
+        await replace_card(message, "amount", text, reply_markup=number_pad("back_to_currency"))
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         try:
-            crypto_amount = float(message.text.replace(",", "."))
+            raw = message.text.replace(",", ".").replace(" ", "")
+            if not valid_number(raw, 8):
+                raise ValueError
+            crypto_amount = float(raw)
             if crypto_amount <= 0: raise ValueError
         except ValueError:
-            await message.answer("❌ Введи корректное положительное число.")
+            await card(message, "amount", "Введи корректное положительное число.", reply_markup=number_pad("back_to_currency"))
             return False
         net_equivalent = round(crypto_amount * self.data.rate, 2)
         is_valid, error_msg = await validate_amount_rub(net_equivalent, services['db'])
         if not is_valid:
-            await message.answer(f"❌ Сумма в рублях эквивалентна {net_equivalent:,.0f} ₽. {error_msg}")
+            await card(message, "amount", html.escape(error_msg), reply_markup=number_pad("back_to_currency"))
             return False
         self.data.amount = crypto_amount
         self.data.net_equivalent = net_equivalent
@@ -266,8 +274,8 @@ class PromoOrCouponStep(OrderCreationStep):
         if not quote:
             raise StepError("Не удалось получить расчёт. Попробуй ещё раз.")
         preview = (
-            "<b>Предварительный расчёт</b>\n\n"
-            f"К переводу  <b>{quote['gross_amount']:,.0f} ₽</b>\n"
+            "<b>2/4 · Предварительный расчёт</b>\n\n"
+            f"К переводу  <b>{quote['gross_amount']:,.2f} ₽</b>\n"
             f"Получишь  <b>{quote['amount_crypto']:.8f} {self.data.crypto_type}</b>\n\n"
         )
         coupons = await db.get_user_coupons(self.data.user_id)
@@ -290,9 +298,9 @@ class PromoOrCouponStep(OrderCreationStep):
         db = services['db']
         is_valid_promo, promo_msg, discount = await db.validate_promo_code(code, self.data.user_id)
         if is_valid_promo:
+            self.data.clear_discount()
             self.data.promo_code = code
             self.data.discount_percent = discount
-            await message.answer(f"✅ {html.escape(promo_msg)} Скидка: {discount}%")
             return True
         order_amount = await self._get_order_amount()
         is_valid_coupon, coupon_msg, coupon = await db.coupons.validate_coupon(code, self.data.user_id, order_amount)
@@ -302,9 +310,8 @@ class PromoOrCouponStep(OrderCreationStep):
             self.data.coupon_discount_type = coupon.discount_type
             self.data.coupon_discount_value = coupon.discount_value
             self.data.coupon_discount_on = coupon.discount_on
-            await message.answer(f"✅ {coupon_msg}\nСкидка: {coupon.discount_value}{'%' if coupon.discount_type == 'percent' else '₽'} на {'всю сумму' if coupon.discount_on == 'order' else 'комиссию'}")
             return True
-        await message.answer("❌ Код не найден или не может быть применён. Попробуй ещё раз или нажми «Пропустить».")
+        await card(message, "bonus", "Код недоступен. Попробуй снова.", reply_markup=inline_rows([("Пропустить", "skip_promo_or_coupon")], [("‹ Назад", "back_to_amount")]))
         return False
 
     async def process_callback(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
@@ -312,11 +319,12 @@ class PromoOrCouponStep(OrderCreationStep):
             await callback.answer()
             return True
         elif callback.data == "back_to_amount":
+            self.data.clear_discount()
             self.data.back_to_amount = True
             await callback.answer()
             return True
         elif callback.data.startswith("apply_coupon_"):
-            code = callback.data.split("_")[2]
+            code = callback.data.split("_", 2)[2]
             order_amount = await self._get_order_amount()
             is_valid, msg, coupon = await services['db'].validate_coupon(code, self.data.user_id, order_amount)
             if is_valid:
@@ -325,7 +333,6 @@ class PromoOrCouponStep(OrderCreationStep):
                 self.data.coupon_discount_type = coupon.discount_type
                 self.data.coupon_discount_value = coupon.discount_value
                 self.data.coupon_discount_on = coupon.discount_on
-                await callback.message.answer(f"✅ Купон {code} применён!\nСкидка: {coupon.discount_value}{'%' if coupon.discount_type == 'percent' else '₽'} на {'всю сумму' if coupon.discount_on == 'order' else 'комиссию'}")
                 await callback.answer()
                 return True
             else:
@@ -346,20 +353,30 @@ class PromoOrCouponStep(OrderCreationStep):
 
 class EnterWalletStep(OrderCreationStep):
     async def display(self, message: Message, services: Dict[str, Any]):
-        keyboard = InlineKeyboardBuilder().button(text="❌ Отменить", callback_data="cancel_order_creation").button(text="🔙 Назад", callback_data="back_to_promo").adjust(1)
-        await card(message, "wallet", f"<b>Куда отправить {self.data.crypto_type}?</b>\n\nПришли адрес кошелька. Проверь сеть у получателя. Ошибочный перевод нельзя отменить.", reply_markup=keyboard.as_markup())
+        kb = InlineKeyboardBuilder()
+        if self.data.wallet_address:
+            kb.button(text=f"Прежний · …{self.data.wallet_address[-6:]}", callback_data="choose:previous")
+        if current.get():
+            rows = await services["db"].clients.addresses(self.data.user_id, self.data.crypto_type)
+            for key, (_, addr) in rows.items():
+                kb.button(text=f"{addr[:6]}…{addr[-6:]}", callback_data=f"choose:{key}")
+        kb.button(text="‹ Назад", callback_data="back_to_promo")
+        kb.button(text="Отменить", callback_data="cancel_order_creation")
+        await card(message, "wallet", f"<b>3/4 · Адрес {self.data.crypto_type}</b>\n\nПришли публичный адрес кошелька. Проверь сеть у получателя.",
+                   reply_markup=kb.adjust(1).as_markup())
 
     async def process_message(self, message: Message, services: Dict[str, Any]) -> bool:
         address = message.text.strip()
         is_valid, error_msg = await validate_crypto_address_for_type(address, self.data.crypto_type)
         if not is_valid:
-            await message.answer(f"❌ {error_msg}. Попробуй ещё раз:")
+            await card(message, "wallet", f"{error_msg}. Попробуй ещё раз.", reply_markup=inline_rows([("‹ Назад","back_to_promo")]))
             return False
         self.data.wallet_address = address
         return True
 
     async def process_callback(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
         if callback.data == "back_to_promo":
+            self.data.clear_discount()
             self.data.back_to_promo = True
             await callback.answer()
             return True
@@ -405,8 +422,8 @@ class ConfirmationStep(OrderCreationStep):
         self.data.network_fee_crypto = calc_result.get('network_fee_crypto', 0)
 
         text = (
-            "<b>Проверь данные перед оплатой</b>\n\n"
-            f"Отдашь  <b>{self.data.gross_amount:,.0f} ₽</b>\n"
+            "<b>4/4 · Проверь данные перед оплатой</b>\n\n"
+            f"Отдашь  <b>{self.data.gross_amount:,.2f} ₽</b>\n"
             f"Получишь  <b>{self.data.amount_crypto:.8f} {self.data.crypto_type}</b>\n\n"
             f"Курс  {self.data.rate:,.0f} ₽ за 1 {self.data.crypto_type}\n"
             f"Кошелёк  <code>{html.escape(self.data.wallet_address)}</code>\n"
@@ -438,15 +455,17 @@ class ConfirmationStep(OrderCreationStep):
         if self._express_available:
             fast_price = self.data.gross_amount + self._offer["surcharge"]
             text += (
-                f"\n<b>Из резерва</b> · {fast_price:,.0f} ₽ "
+                f"\n<b>Из резерва</b> · {fast_price:,.2f} ₽ "
                 f"(доплата {self._offer['surcharge']:,} ₽)\n"
                 f"Ориентир отправки: {self._offer['express_minutes']} мин после проверки оплаты.\n"
                 f"На оплату и чек: {self._offer['reserve_minutes']} мин после получения заявки.\n"
             )
-            keyboard.button(text=f"⚡ Из резерва · {fast_price:,.0f} ₽", callback_data=f"shop_buy_fast_{self._quote_token}")
+            keyboard.button(text=f"⚡ Из резерва · {fast_price:,.2f} ₽", callback_data=f"shop_buy_fast_{self._quote_token}")
         elif self._offer["enabled"]:
             text += "\nБыстрый обмен на эту сумму сейчас недоступен.\n"
-        keyboard.button(text=f"Под закупку · {self.data.gross_amount:,.0f} ₽", callback_data=f"shop_buy_standard_{self._quote_token}")
+        keyboard.button(text=f"Под закупку · {self.data.gross_amount:,.2f} ₽", callback_data=f"shop_buy_standard_{self._quote_token}")
+        keyboard.button(text="Изменить сумму", callback_data="edit:amount")
+        keyboard.button(text="Изменить адрес", callback_data="edit:wallet")
         keyboard.button(text="Отзывы по обменам", callback_data="quote_verified_reviews")
         keyboard.button(text="Отмена", callback_data="cancel_order_creation")
         text += f"\nПод закупку: ориентир {self._offer['standard_minutes']} мин после проверки оплаты.\n"
@@ -460,7 +479,8 @@ class ConfirmationStep(OrderCreationStep):
     async def _confirm(self, callback: CallbackQuery, services: Dict[str, Any]) -> bool:
         if callback.data.startswith("shop_buy_"):
             if not hasattr(self, "_quote_token") or callback.data.rsplit("_", 1)[-1] != self._quote_token:
-                await callback.answer("Открой актуальный расчёт покупки.", show_alert=True)
+                await callback.answer("Обновляю расчёт. Проверь цену ещё раз.", show_alert=True)
+                await self.display(callback.message, services)
                 return False
             if monotonic() >= self._quote_until:
                 await callback.answer("Расчёт устарел. Показываю новую цену.", show_alert=True)
@@ -484,13 +504,14 @@ class ConfirmationStep(OrderCreationStep):
             if user_service:
                 try:
                     await user_service.register_or_update(self.data.user_id, self.data.username, None, None, bot=callback.bot)
-                except Exception as e:
+                except Exception:
                     await callback.answer("Ошибка регистрации пользователя.", show_alert=True)
                     return True
 
             surcharge = self._offer["surcharge"] if express else 0
             try:
                 order_id = await services['order_service'].create_order(
+                    request_id=self.data.request_id,
                     user_id=self.data.user_id,
                     username=self.data.username,
                     crypto_type=self.data.crypto_type,
@@ -519,8 +540,8 @@ class ConfirmationStep(OrderCreationStep):
             order = await db.get_order(order_id)
             self.data.public_order_number = order.public_order_number if order and order.public_order_number else order_id
             self.data.order_id = order_id
-            if self.data.coupon_id:
-                await db.coupons.use_coupon(self.data.coupon_id, self.data.user_id, order_id)
+            if current.get():
+                current.get().watch = order_id
             await self._send_payment_info(callback, services, express)
             await callback.answer()
             return True
@@ -554,12 +575,16 @@ class ConfirmationStep(OrderCreationStep):
 
         if not payment_info['success'] or (express and not payment_info['auto']):
             await db.orders.update_order_status(self.data.order_id, "cancelled", expected_status="pending")
-            await callback.message.answer(f"❌ {payment_info.get('error', 'Реквизиты для быстрого обмена недоступны.')}")
+            if current.get():
+                current.get().watch = None
+            await card(callback.message, "orders", "Заявка отменена. Реквизиты недоступны. Ничего не переводи.")
             return
 
         display_order_number = self.data.public_order_number or self.data.order_id
 
         if payment_info['auto']:
+            await db.set_order_manual_payment_details(self.data.order_id,
+                "\n".join(payment_info[k] for k in ("bank_name", "card_number", "holder_name")))
             safe_card = html.escape(payment_info['card_number'])
             safe_holder = html.escape(payment_info['holder_name'])
             text = (
@@ -568,7 +593,7 @@ class ConfirmationStep(OrderCreationStep):
                 f"Банк: {html.escape(payment_info['bank_name'])}\n"
                 f"Карта: <code>{safe_card}</code>\n"
                 f"Получатель: {safe_holder}\n\n"
-                f"💰 <b>Сумма к переводу:</b> {self.data.gross_amount:,.0f} ₽\n"
+                f"💰 <b>Сумма к переводу:</b> {self.data.gross_amount:,.2f} ₽\n"
                 f"💵 <b>Получишь:</b> {self.data.amount_crypto:.8f} {self.data.crypto_type} "
                 f"(эквивалент {self.data.net_amount:,.0f} ₽)\n\n"
                 f"⚠️ <b>Важно!</b> После оплаты нажми «Прикрепить чек» и отправь PDF из банка.\n\n"
@@ -580,7 +605,7 @@ class ConfirmationStep(OrderCreationStep):
             text = (
                 f"✅ <b>Заявка #{display_order_number} создана!</b>\n\n"
                 f"Дождись реквизитов в этом чате. До их получения ничего не переводи.\n\n"
-                f"💰 <b>Сумма к переводу:</b> {self.data.gross_amount:,.0f} ₽\n"
+                f"💰 <b>Сумма к переводу:</b> {self.data.gross_amount:,.2f} ₽\n"
                 f"💵 <b>Получишь:</b> {self.data.amount_crypto:.8f} {self.data.crypto_type} "
                 f"(эквивалент {self.data.net_amount:,.0f} ₽)\n\n"
                 + fulfillment_note

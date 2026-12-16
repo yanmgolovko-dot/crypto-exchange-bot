@@ -35,7 +35,8 @@ async def test_home_and_reuse_file_id(screen, monkeypatch):
     assert sent.photo.path.name == "home.jpg"
     assert "A&amp;B" in sent.caption
     assert [b.callback_data for row in sent.reply_markup.inline_keyboard for b in row] == [
-        "mode_shop", "mode_exchange", "user_order_history", "user_back_profile", "user_vip_chat", "grand_help"
+        "shop:BTC", "shop:LTC", "mode_exchange", "user_order_history", "user_back_profile", "user_bonus",
+        "user_vip_chat", "grand_help", "nav:reviews", "nav:help"
     ]
     await start.show_home(screen, "Друг", edit=True)
     edited = screen.bot.session.await_args.args[1]

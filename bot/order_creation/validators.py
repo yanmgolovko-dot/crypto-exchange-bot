@@ -3,7 +3,7 @@
 Набор функций для валидации данных, вводимых пользователем на разных шагах.
 """
 
-from bot.services.validator import validate_crypto_address
+from bot.services.validator import valid_destination
 from bot.config.settings import config
 
 
@@ -23,7 +23,7 @@ async def validate_crypto_address_for_type(address: str, crypto_type: str) -> tu
     """
     Проверяет, что адрес соответствует выбранному типу криптовалюты.
     """
-    if not validate_crypto_address(address, crypto_type):
+    if not valid_destination(address, crypto_type):
         return False, f"Некорректный {crypto_type}-адрес"
     return True, ""
 

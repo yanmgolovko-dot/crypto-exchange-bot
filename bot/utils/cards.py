@@ -1,5 +1,6 @@
 """Grand715 artwork for private chats. Keep operational text and actions usable without images."""
 import logging
+from bot.utils.panel import current
 import os
 from pathlib import Path
 
@@ -45,6 +46,9 @@ async def deliver(bot, chat_id, scene, text, *, reply_markup=None, parse_mode="H
 
 
 async def card(message, scene, text, *, reply_markup=None, parse_mode="HTML"):
+    panel = current.get()
+    if panel and message.chat.id == panel.uid:
+        return await panel.draw(scene, text, reply_markup, parse_mode)
     if message.chat.type != "private":
         return await message.answer(text, reply_markup=reply_markup, parse_mode=parse_mode)
     return await deliver(message.bot, message.chat.id, scene, text,
@@ -53,6 +57,9 @@ async def card(message, scene, text, *, reply_markup=None, parse_mode="HTML"):
 
 async def replace_card(message, scene, text, *, reply_markup=None, parse_mode="HTML"):
     """Update an inline menu, including pre-upgrade text messages and long histories."""
+    panel = current.get()
+    if panel and message.chat.id == panel.uid:
+        return await panel.draw(scene, text, reply_markup, parse_mode)
     image = _photo(message.bot, scene, text) if message.chat.type == "private" else None
     try:
         if image:

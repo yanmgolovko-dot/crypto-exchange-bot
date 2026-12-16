@@ -21,6 +21,7 @@ logging.basicConfig(
 logging.getLogger().debug("🔧 Базовая настройка логгера выполнена")
 
 from aiogram import Bot, Dispatcher
+from aiogram.fsm.storage.memory import SimpleEventIsolation
 from bot.services.db.order_prompt_storage import OrderPromptStorage
 from aiogram.types import Message, CallbackQuery, Update
 from aiogram.client.session.aiohttp import AiohttpSession
@@ -59,7 +60,7 @@ PROCESS_START_TIME = time.time()
 logger.debug("Создание сессии бота")
 session = AiohttpSession(timeout=300)
 bot = Bot(token=config.BOT_TOKEN, session=session, default=DefaultBotProperties(parse_mode="HTML"))
-dp = Dispatcher(storage=OrderPromptStorage(db._connection))
+dp = Dispatcher(events_isolation=SimpleEventIsolation(), storage=OrderPromptStorage(db._connection))
 
 @dp.update.outer_middleware()
 async def log_updates(handler, event: Update, data):
@@ -270,7 +271,7 @@ async def main():
         return
 
     try:
-        await bot.delete_webhook(drop_pending_updates=True)
+        await bot.delete_webhook(drop_pending_updates=False)
         print("✅ Вебхук удалён")
     except Exception as e:
         print(f"⚠️ Не удалось удалить вебхук: {e}")
@@ -285,18 +286,21 @@ async def main():
 
     asyncio.create_task(reminder_worker(bot, db, payment_service))
     asyncio.create_task(expire_worker(bot, expire_service))
+    from bot.handlers.orders import refresh_orders
+    refresh_worker = asyncio.create_task(refresh_orders(bot))
     queue_worker = asyncio.create_task(run_admin_queue(bot, db))
 
     try:
-        print("🟢 Запуск polling с skip_updates=True...")
-        await dp.start_polling(bot, skip_updates=True)
+        print("🟢 Запуск polling...")
+        await dp.start_polling(bot)
         print("🟢 Polling завершён (не должно происходить)")
     except Exception as e:
         print(f"❌ Ошибка в polling: {e}")
         traceback.print_exc()
     finally:
         queue_worker.cancel()
-        await asyncio.gather(queue_worker, return_exceptions=True)
+        refresh_worker.cancel()
+        await asyncio.gather(queue_worker, refresh_worker, return_exceptions=True)
         await on_shutdown()
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 """Обработчики для отзывов: публичный просмотр и создание после заявки."""
 
 import logging
-from aiogram import Router, F, Bot
+from aiogram import Router, F
 from aiogram.types import Message, CallbackQuery
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
@@ -76,7 +76,7 @@ async def reviews_public(message: Message):
         
     except Exception as e:
         logger.error(f"Ошибка при загрузке отзывов: {e}", exc_info=True)
-        await message.answer("❌ Произошла ошибка при загрузке отзывов. Попробуй позже.")
+        await card(message,"reviews","❌ Произошла ошибка при загрузке отзывов. Попробуй позже.")
 
 
 @router.callback_query(F.data == "reviews_back_main")
@@ -98,15 +98,21 @@ async def quote_verified_reviews(callback: CallbackQuery):
                      f"{'⭐' * review.rating} · {review.created_at[:10]}")
     if not reviews:
         lines.append("Пока нет опубликованных отзывов по завершённым заявкам.")
-    await callback.message.reply("\n\n".join(lines), parse_mode="HTML")
+    await replace_card(callback.message, "reviews", "\n\n".join(lines),
+                       reply_markup=InlineKeyboardBuilder().button(text="‹ К расчёту", callback_data="edit:quote").as_markup())
 
 
 # ========== ПРЕДЛОЖЕНИЕ ОСТАВИТЬ ОТЗЫВ ПОСЛЕ ЗАЯВКИ ==========
-@router.callback_query(F.data.startswith("review_rate_"))
+@router.callback_query(F.data.regexp(r"^review_rate_[1-9][0-9]*_[1-5]$"))
 async def review_rate_callback(callback: CallbackQuery, state: FSMContext):
     parts = callback.data.split("_")
     order_id = int(parts[2])
     rating = int(parts[3])
+    order = await db.get_order(order_id)
+    if not order or order.user_id != callback.from_user.id or order.status != "completed":
+        return await callback.answer("Можно оценить только свой завершённый обмен.", show_alert=True)
+    if any(r.order_id == order_id for r in await review_service.get_user_reviews(callback.from_user.id)):
+        return await callback.answer("Отзыв уже принят.")
 
     await state.update_data(review_order_id=order_id, review_rating=rating)
     await state.set_state(ReviewStates.waiting_for_comment)
@@ -135,6 +141,6 @@ async def review_comment_received(message: Message, state: FSMContext):
         logger.info(f"Отзыв #{review_id} создан пользователем {user_id}")
     except Exception as e:
         logger.error(f"Ошибка при создании отзыва: {e}")
-        await message.answer("❌ Произошла ошибка при сохранении отзыва. Попробуй позже.")
+        await card(message,"reviews","❌ Произошла ошибка при сохранении отзыва. Попробуй позже.")
 
     await state.clear()

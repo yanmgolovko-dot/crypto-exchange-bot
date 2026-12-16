@@ -103,3 +103,26 @@ def validate_crypto_address(address: str, crypto_type: str) -> bool:
     else:
         logger.debug(f"Адрес {address} НЕ корректен для {crypto_type}")
     return result
+
+def valid_destination(address: str, coin: str) -> bool:
+    """Check the mainnet version and checksum before showing a customer quote."""
+    import hashlib
+    from bitcoinlib.encoding import EncodingError, addr_bech32_to_pubkeyhash, change_base
+
+    if not address or not address.isascii() or not 14 <= len(address) <= 90:
+        return False
+    try:
+        if coin in ("BTC", "LTC") and address.lower().startswith(("bc1", "ltc1")):
+            program = addr_bech32_to_pubkeyhash(address, prefix="bc" if coin == "BTC" else "ltc")
+            return len(program) in (20, 32)
+        if not 26 <= len(address) <= 35:
+            return False
+        raw = change_base(address, 58, 256, 25)
+        versions = {"BTC": (0, 5), "LTC": (48, 50), "USDT": (65,), "TRX": (65,)}
+        if len(raw) != 25 or raw[0] not in versions.get(coin, ()):
+            return False
+        if len(address) - len(address.lstrip("1")) != len(raw) - len(raw.lstrip(b"\0")):
+            return False
+        return hashlib.sha256(hashlib.sha256(raw[:-4]).digest()).digest()[:4] == raw[-4:]
+    except (EncodingError, ValueError, TypeError, IndexError, KeyError):
+        return False

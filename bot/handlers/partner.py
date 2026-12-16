@@ -11,9 +11,10 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
 from bot.services.partner_service import partner_service
-from bot.keyboards import main_menu_keyboard
-from bot.config.settings import config
-from bot.utils.helpers import safe_edit_message, escape_html
+from bot.utils.helpers import escape_html
+from bot.utils.cards import card
+from bot.utils.panel import current
+from math import isfinite
 from bot.utils.qr_generator import generate_qr_bytes
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,8 @@ async def partner_entry(user_id: int, bot: Bot):
     if not partner or not partner.is_active:
         await bot.send_message(user_id, "⛔ У вас нет доступа к партнёрскому кабинету.")
         return
+    if current.get() and current.get().uid == user_id:
+        return await current.get().draw("profile", "🤝 Партнёрский кабинет", partner_keyboard())
     await bot.send_message(
         user_id,
         "🤝 Добро пожаловать в партнёрский кабинет!",
@@ -75,7 +78,7 @@ async def partner_stats(callback: CallbackQuery):
         text += f"  Уровень {level.split('_')[1]}: {count}\n"
     kb = InlineKeyboardBuilder()
     kb.button(text="🔙 Назад", callback_data="partner_back")
-    await safe_edit_message(callback.message, text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await card(callback.message, "profile", text, reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 
@@ -113,27 +116,9 @@ async def partner_link(callback: CallbackQuery):
     kb.button(text="🔙 Назад", callback_data="partner_back")
     kb.adjust(1)
 
-    try:
-        await callback.message.delete()
-    except Exception:
-        pass
-
     qr_buf = generate_qr_bytes(link)
-    if qr_buf:
-        photo = BufferedInputFile(qr_buf.read(), filename=f"partner_{user.user_id}.png")
-        await callback.message.answer_photo(
-            photo=photo,
-            caption=caption,
-            reply_markup=kb.as_markup(),
-            parse_mode="HTML",
-        )
-    else:
-        await callback.message.answer(
-            caption,
-            reply_markup=kb.as_markup(),
-            parse_mode="HTML",
-            disable_web_page_preview=True,
-        )
+    photo = BufferedInputFile(qr_buf.read(), filename="partner.png") if qr_buf else None
+    await current.get().draw("invite", caption, kb.as_markup(), custom_photo=photo)
     await callback.answer()
 
 
@@ -146,8 +131,8 @@ async def partner_withdraw_start(callback: CallbackQuery, state: FSMContext):
         return
     settings = await db.partners.get_settings()
     await state.set_state(WithdrawStates.waiting_amount)
-    await safe_edit_message(
-        callback.message,
+    await card(
+        callback.message, "profile",
         f"💰 Введите сумму для вывода (мин. {settings.min_withdraw} ₽):"
     )
     await callback.answer()
@@ -156,11 +141,11 @@ async def partner_withdraw_start(callback: CallbackQuery, state: FSMContext):
 @router.message(WithdrawStates.waiting_amount)
 async def withdraw_amount_received(message: Message, state: FSMContext):
     try:
-        amount = float(message.text.replace(",", "."))
-        if amount <= 0:
+        amount = float((message.text or "").replace(",", "."))
+        if not isfinite(amount) or amount <= 0:
             raise ValueError
     except ValueError:
-        await message.answer("❌ Введите корректное число.")
+        await card(message,"profile","❌ Введите корректное число.")
         return
     await state.update_data(amount=amount)
     await state.set_state(WithdrawStates.waiting_method)
@@ -171,10 +156,10 @@ async def withdraw_amount_received(message: Message, state: FSMContext):
     kb.button(text="💵 USDT (TRC20)", callback_data="withdraw_method_usdt")
     kb.button(text="🔙 Отмена", callback_data="withdraw_cancel")
     kb.adjust(1)
-    await message.answer("Выберите способ вывода:", reply_markup=kb.as_markup())
+    await card(message, "profile", "Выберите способ вывода:", reply_markup=kb.as_markup())
 
 
-@router.callback_query(WithdrawStates.waiting_method)
+@router.callback_query(WithdrawStates.waiting_method, F.data.regexp(r"^withdraw_method_(card|btc|ltc|usdt)$"))
 async def withdraw_method_chosen(callback: CallbackQuery, state: FSMContext):
     method = callback.data.split("_")[-1]
     await state.update_data(method=method)
@@ -185,11 +170,11 @@ async def withdraw_method_chosen(callback: CallbackQuery, state: FSMContext):
         'ltc': "Введите ваш Litecoin-адрес",
         'usdt': "Введите ваш USDT-адрес (сеть TRC20)"
     }
-    await safe_edit_message(callback.message, prompts.get(method, "Введите реквизиты:"))
+    await card(callback.message, "profile", prompts.get(method, "Введите реквизиты:"))
     await callback.answer()
 
 
-@router.message(WithdrawStates.waiting_details)
+@router.message(WithdrawStates.waiting_details, F.text)
 async def withdraw_details_received(message: Message, state: FSMContext):
     details = message.text.strip()
     data = await state.get_data()
@@ -252,7 +237,7 @@ async def partner_withdraw_history(callback: CallbackQuery):
             text += "\n"
     kb = InlineKeyboardBuilder()
     kb.button(text="🔙 Назад", callback_data="partner_back")
-    await safe_edit_message(callback.message, text, reply_markup=kb.as_markup(), parse_mode="HTML")
+    await card(callback.message, "profile", text, reply_markup=kb.as_markup(), parse_mode="HTML")
     await callback.answer()
 
 

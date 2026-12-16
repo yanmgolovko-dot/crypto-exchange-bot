@@ -3,6 +3,7 @@
 Data Transfer Objects (DTO) для передачи данных между шагами создания заявки.
 """
 
+from secrets import token_hex
 from dataclasses import dataclass, field
 from typing import Optional
 
@@ -45,3 +46,10 @@ class OrderCreationData:
     coupon_discount_type: Optional[str] = None
     coupon_discount_value: Optional[float] = None
     coupon_discount_on: Optional[str] = None
+    net_equivalent: Optional[float] = None
+    request_id: str = field(default_factory=lambda: token_hex(16))
+
+    def clear_discount(self):
+        self.promo_code = self.coupon_id = self.coupon_code = None
+        self.coupon_discount_type = self.coupon_discount_value = self.coupon_discount_on = None
+        self.discount_percent = 0.0

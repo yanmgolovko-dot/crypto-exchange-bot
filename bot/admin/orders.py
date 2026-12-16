@@ -642,6 +642,11 @@ async def admin_p2p_address_finish(message: Message, state: FSMContext, bot: Bot
         return
 
     kb = InlineKeyboardBuilder()
+    from bot.services.validator import valid_destination
+    if order.status != "pending" or order.order_type != "p2p_sell" or not valid_destination(address, order.crypto_type):
+        await message.answer("Проверь статус заявки, адрес и сеть.")
+        return
+    await db.set_order_manual_payment_details(order.id, address)
     kb.button(text="📤 Я оплатил (Ввести хеш)", callback_data=f"p2p_client_confirm_tx_{order.id}")
     
     await bot.send_message(

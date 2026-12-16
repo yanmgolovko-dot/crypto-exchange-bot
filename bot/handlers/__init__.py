@@ -1,6 +1,7 @@
 # bot/handlers/__init__.py
-from aiogram import Router
+from aiogram import Router, F
 
+from bot.middlewares.client import client_panel
 from .start import router as start_router
 from .tickets import router as tickets_router
 from .help import router as help_router
@@ -13,7 +14,14 @@ from .partner import router as partner_router
 from .spin import router as spin_router
 from .common import router as common_router
 
+from .navigation import router as navigation_router
+
 router = Router()
+router.message.filter(F.chat.type == "private")
+router.callback_query.filter(F.message.chat.type == "private")
+router.message.outer_middleware(client_panel)
+router.callback_query.outer_middleware(client_panel)
+router.include_router(navigation_router)
 router.include_router(start_router)
 router.include_router(tickets_router)
 router.include_router(help_router)

@@ -2,6 +2,7 @@
 """Репозиторий для работы с заявками."""
 
 import logging
+from datetime import datetime
 from typing import Optional, List, Dict, Any, Tuple
 from dataclasses import dataclass
 
@@ -52,6 +53,17 @@ class Order:
     reserve_until: Optional[str] = None
     speed_surcharge_rub: int = 0
     payout_wallet_id: Optional[int] = None
+
+
+class AlreadySubmitted(ValueError):
+    """The original transaction has committed. Do not repeat its side effects."""
+    def __init__(self, order_id):
+        self.order_id = order_id
+        super().__init__("Заявка уже создана")
+
+
+class DiscountUnavailable(ValueError):
+    """The discount changed after the customer reviewed the quote."""
 
 
 class ReserveUnavailable(ValueError):
@@ -122,6 +134,37 @@ class OrderRepository(BaseRepository):
             await self.conn.commit()
             return cursor.rowcount == 1
 
+    async def _claim_discount(self, user_id, order_id, coupon_id, promo_code, discount_percent):
+        """Called only inside the same locked write transaction as the new order."""
+        now = datetime.now().isoformat()
+        if coupon_id:
+            cursor = await self.conn.execute("""
+                UPDATE coupons SET used_count = used_count + 1
+                WHERE id = ? AND is_active = 1 AND (owner_id IS NULL OR owner_id = ?)
+                  AND (valid_to IS NULL OR valid_to >= ?)
+                  AND (max_uses_total IS NULL OR used_count < max_uses_total)
+                  AND (max_uses_per_user IS NULL OR max_uses_per_user > (
+                    SELECT COUNT(*) FROM coupon_usage WHERE coupon_id = coupons.id AND user_id = ?
+                  ))
+            """, (coupon_id, user_id, now, user_id))
+            if cursor.rowcount != 1:
+                raise DiscountUnavailable()
+            await self.conn.execute("INSERT INTO coupon_usage (coupon_id,user_id,order_id) VALUES(?,?,?)",
+                                    (coupon_id, user_id, order_id))
+        elif promo_code:
+            row = await (await self.conn.execute("""
+                UPDATE promo_codes SET used_count = used_count + 1
+                WHERE code = ? AND discount_percent = ? AND is_active = 1
+                  AND (owner_id IS NULL OR owner_id = ?) AND valid_to >= ?
+                  AND used_count < max_uses AND NOT EXISTS (
+                    SELECT 1 FROM promo_usage WHERE promo_id = promo_codes.id AND user_id = ?
+                  ) RETURNING id
+            """, (promo_code.upper(), discount_percent, user_id, now, user_id))).fetchone()
+            if not row:
+                raise DiscountUnavailable()
+            await self.conn.execute("INSERT INTO promo_usage (promo_id,user_id,order_id) VALUES(?,?,?)",
+                                    (row[0], user_id, order_id))
+
     @db_retry()
     async def create_order(self, user_id: int, username: str, crypto_type: str,
                            amount_rub: float, amount_crypto: float, rate: float,
@@ -136,7 +179,8 @@ class OrderRepository(BaseRepository):
                            network_fee_crypto: float = 0,
                            speed_surcharge_rub: int = 0,
                            reserve_minutes: int = 0,
-                           minimum_reserve_units: int = 0) -> int:
+                           minimum_reserve_units: int = 0,
+                           request_id: Optional[str] = None) -> int:
         """
         Создаёт новую заявку со статусом 'pending' и присваивает публичный номер из счётчика.
         """
@@ -152,6 +196,13 @@ class OrderRepository(BaseRepository):
         async with self.lock:
             await self.conn.execute("BEGIN IMMEDIATE")
             try:
+                if request_id:
+                    prior = await (await self.conn.execute(
+                        "SELECT order_id FROM client_submissions WHERE user_id=? AND request_id=?",
+                        (user_id, request_id),
+                    )).fetchone()
+                    if prior:
+                        raise AlreadySubmitted(prior[0])
                 wallet_id = deadline = None
                 reserve_units = 0
                 if reserve_minutes:
@@ -200,6 +251,10 @@ class OrderRepository(BaseRepository):
                       deadline, speed_surcharge_rub))
                 row = await cursor.fetchone()
                 order_id = row[0]
+                if request_id:
+                    await self._claim_discount(user_id, order_id, coupon_id, promo_code, discount_percent)
+                    await self.conn.execute("INSERT INTO client_submissions VALUES(?,?,?)",
+                                            (user_id, request_id, order_id))
                 await self.conn.commit()
                 logger.info(f"Заявка #{order_id} создана в БД, публичный номер: {public_number}, тип: {order_type}")
                 return order_id
@@ -404,19 +459,28 @@ class OrderRepository(BaseRepository):
             await self.conn.commit()
             return True
 
+    async def accept_customer_hash(self, uid, order_id, tx_hash):
+        async with self.lock:
+            result = await self.conn.execute("""
+                UPDATE exchange_orders SET tx_hash=?,status='paid',paid_at=CURRENT_TIMESTAMP
+                WHERE id=? AND user_id=? AND status='pending' AND order_type='p2p_sell'
+                  AND (tx_hash IS NULL OR tx_hash='')
+                  AND NOT EXISTS (SELECT 1 FROM exchange_orders WHERE lower(tx_hash)=lower(?))
+            """, (tx_hash, order_id, uid, tx_hash))
+            await self.conn.commit()
+            return result.rowcount == 1
+
     @db_retry()
-    async def get_user_orders(self, user_id: int, limit: int = 10) -> List[Order]:
-        logger.debug(f"Запрос последних {limit} заявок пользователя {user_id}")
+    async def get_user_orders(self, user_id: int, limit: int = 10, *, offset=0, scope="all") -> List[Order]:
+        condition = {"all": "", "active": "AND status IN ('pending','paid','processing')",
+                     "closed": "AND status IN ('completed','cancelled','expired')"}[scope]
         async with self.lock:
             self.conn.row_factory = aiosqlite.Row
-            cursor = await self.conn.execute("""
-                SELECT * FROM exchange_orders 
-                WHERE user_id = ? 
-                ORDER BY created_at DESC 
-                LIMIT ?
-            """, (user_id, limit))
-            rows = await cursor.fetchall()
-            return [Order(**dict(row)) for row in rows]
+            cursor = await self.conn.execute(f"""
+                SELECT * FROM exchange_orders WHERE user_id=? {condition}
+                ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
+            """, (user_id, limit, offset))
+            return [Order(**dict(row)) for row in await cursor.fetchall()]
 
     @db_retry()
     async def get_pending_orders(self) -> List[Order]:

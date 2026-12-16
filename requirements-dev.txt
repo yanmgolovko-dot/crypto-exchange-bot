@@ -3,3 +3,4 @@ pytest-asyncio==0.23.6
 pytest-mock==3.14.0
 pytest-cov==5.0.0
 aioresponses==0.7.6
+fastecdsa==2.3.2

@@ -1,6 +1,7 @@
 # bot/services/db/database.py
 """Основной класс базы данных, объединяющий все репозитории"""
 
+from .client_repository import ClientRepository
 from .connection import DatabaseConnection
 from .user_repository import UserRepository
 from .order_repository import OrderRepository
@@ -33,6 +34,7 @@ class Database:
 
     def __init__(self):
         self._connection = DatabaseConnection()
+        self.clients = ClientRepository(self._connection)
         self.users = UserRepository(self._connection)
         self.orders = OrderRepository(self._connection)
         self.wallets = WalletRepository(self._connection)

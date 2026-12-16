@@ -672,6 +672,18 @@ def init_db_sync():
     except Exception as e:
         logger.error(f"Ошибка миграции waiting_network_fee → paid: {e}")
 
+    c.execute("""CREATE TABLE IF NOT EXISTS client_panels (
+        bot_id INTEGER NOT NULL, user_id INTEGER NOT NULL, watch_id INTEGER,
+        payload BLOB NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        PRIMARY KEY(bot_id,user_id))""")
+    c.execute("""CREATE INDEX IF NOT EXISTS client_watches ON client_panels(bot_id,watch_id)
+                 WHERE watch_id IS NOT NULL""")
+    c.execute("""CREATE TABLE IF NOT EXISTS client_addresses (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, coin TEXT NOT NULL,
+        address BLOB NOT NULL, digest BLOB NOT NULL, UNIQUE(user_id,coin,digest))""")
+    c.execute("""CREATE TABLE IF NOT EXISTS client_submissions (
+        user_id INTEGER NOT NULL, request_id TEXT NOT NULL, order_id INTEGER NOT NULL,
+        PRIMARY KEY(user_id,request_id))""")
     conn.commit()
     conn.close()
     logger.info("Инициализация БД завершена")

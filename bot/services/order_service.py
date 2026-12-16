@@ -177,6 +177,7 @@ class OrderService:
         speed_surcharge_rub: int = 0,
         reserve_minutes: int = 0,
         minimum_reserve_units: int = 0,
+        request_id: Optional[str] = None,
     ) -> int:
         logger.info(
             f"Создание заявки ({order_type}) для пользователя {user_id}, "
@@ -186,29 +187,34 @@ class OrderService:
         if not coupon_id:
             coupon_id = None
 
+        params = dict(
+            user_id=user_id,
+            username=username,
+            crypto_type=crypto_type,
+            amount_rub=amount_rub,
+            amount_crypto=amount_crypto,
+            rate=rate,
+            fee_percent=fee_percent,
+            crypto_address=crypto_address,
+            promo_code=promo_code,
+            discount_percent=discount_percent,
+            coupon_id=coupon_id,
+            order_type=order_type,
+            network=network,
+            user_payment_details=user_payment_details,
+            commission_rub=commission_rub,
+            network_fee_rub=network_fee_rub,
+            network_fee_crypto=network_fee_crypto,
+            speed_surcharge_rub=speed_surcharge_rub,
+            reserve_minutes=reserve_minutes,
+            minimum_reserve_units=minimum_reserve_units,
+            request_id=request_id,
+        )
+        if request_id:
+            # The repository commits the discount, submission and order together.
+            return await self.db.orders.create_order(**params)
         async with self.db.uow() as uow:
-            order_id = await uow.orders.create_order(
-                user_id=user_id,
-                username=username,
-                crypto_type=crypto_type,
-                amount_rub=amount_rub,
-                amount_crypto=amount_crypto,
-                rate=rate,
-                fee_percent=fee_percent,
-                crypto_address=crypto_address,
-                promo_code=promo_code,
-                discount_percent=discount_percent,
-                coupon_id=coupon_id,
-                order_type=order_type,
-                network=network,
-                user_payment_details=user_payment_details,
-                commission_rub=commission_rub,
-                network_fee_rub=network_fee_rub,
-                network_fee_crypto=network_fee_crypto,
-                speed_surcharge_rub=speed_surcharge_rub,
-                reserve_minutes=reserve_minutes,
-                minimum_reserve_units=minimum_reserve_units,
-            )
+            order_id = await uow.orders.create_order(**params)
             logger.info(f"Заявка #{order_id} создана в БД")
             if promo_code:
                 promo = await uow.promo.get_promo_code(promo_code)

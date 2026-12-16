@@ -84,8 +84,7 @@ class ErrorNotifier:
         if update.message and update.message.from_user:
             user_id = update.message.from_user.id
             username = update.message.from_user.username
-            text = update.message.text or "<non-text>"
-            action = f"msg: {text[:80]}"
+            action = f"msg: {update.message.content_type}"
         elif update.callback_query and update.callback_query.from_user:
             cq = update.callback_query
             user_id = cq.from_user.id

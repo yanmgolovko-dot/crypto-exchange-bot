@@ -2,6 +2,7 @@
 """Обработчики для работы с тикетами (поддержка) с непрерывным диалогом и файлами."""
 import logging
 import os
+import secrets
 from aiogram import Router, F, Bot
 from aiogram.types import Message, CallbackQuery, FSInputFile
 from aiogram.filters import Command, StateFilter
@@ -16,6 +17,7 @@ from bot.utils.helpers import escape_html
 
 logger = logging.getLogger(__name__)
 router = Router()
+_TICKETS_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ticket_files")
 
 
 class TicketStates(StatesGroup):
@@ -90,8 +92,8 @@ async def support_entry(message: Message, state: FSMContext):
 
 @router.callback_query(F.data == "support_entry")
 async def support_entry_callback(callback: CallbackQuery, state: FSMContext):
-    await callback.message.delete()
-    await support_entry(callback.message, state)
+    from .navigation import as_customer
+    await support_entry(as_customer(callback), state)
     await callback.answer()
 
 
@@ -121,18 +123,20 @@ async def ticket_new_from_menu(callback: CallbackQuery, state: FSMContext):
     await state.set_state(TicketStates.waiting_for_subject)
     await replace_card(
         callback.message, "help",
-        "📝 Напиши тему обращения (тему) или отправь /skip, чтобы пропустить:"
+        "📝 Напиши тему обращения или отправь /skip, чтобы пропустить этот шаг."
     )
     await callback.answer()
 
 
 @router.message(TicketStates.waiting_for_subject)
 async def ticket_subject_received(message: Message, state: FSMContext):
+    if not message.text:
+        return await card(message,"help","Пришли тему текстом или нажми /skip.")
     subject = message.text.strip() if message.text != "/skip" else None
     await state.update_data(subject=subject)
     await state.set_state(TicketStates.waiting_for_first_message)
-    await message.answer(
-        "✏️ Теперь опиши, что произошло. Администратор ответит вам в ближайшее время."
+    await card(message, "help",
+        "✏️ Теперь опиши, что произошло. Администратор ответит в этом чате."
     )
 
 
@@ -142,6 +146,8 @@ async def ticket_first_message(message: Message, state: FSMContext):
     data = await state.get_data()
     subject = data.get('subject')
     first_msg = message.text
+    if not first_msg:
+        return await card(message,"help","Сначала опиши проблему текстом.")
     ticket_id = await ticket_service.create_ticket(user_id, subject)
     await ticket_service.add_message(ticket_id, user_id, False, first_msg)
     await state.set_state(TicketStates.in_dialog)
@@ -196,7 +202,7 @@ async def ticket_view_callback(callback: CallbackQuery, state: FSMContext):
 async def show_ticket(message: Message, ticket_id: int, state: FSMContext, *, user_id: int, edit: bool = False):
     ticket = await ticket_service.get_ticket(ticket_id)
     if message.chat.type != "private" or not ticket or ticket.user_id != user_id:
-        await message.answer("❌ Тикет не найден или доступ запрещён.")
+        await card(message, "help", "❌ Тикет не найден или доступ запрещён.")
         return
     if ticket.status == 'open':
         await state.set_state(TicketStates.in_dialog)
@@ -220,7 +226,7 @@ async def show_ticket(message: Message, ticket_id: int, state: FSMContext, *, us
             parse_mode="HTML"
         )
     else:
-        await message.answer(
+        await card(message, "help",
             text,
             reply_markup=ticket_user_keyboard(ticket_id, in_dialog) if ticket.status == 'open' else None,
             parse_mode="HTML"
@@ -242,7 +248,7 @@ async def ticket_reply_start(callback: CallbackQuery, state: FSMContext):
     await state.update_data(active_ticket_id=ticket_id)
     await replace_card(
         callback.message, "help",
-        f"💬 Режим диалога в диалог по тикету #{ticket_id}. Все твои сообщения будут отправляться сюда.\n"
+        f"💬 Открыт диалог по обращению №{ticket_id}. Все твои сообщения попадут сюда.\n"
         "Для выхода используй /cancel или кнопку ниже.",
         reply_markup=InlineKeyboardBuilder().button(
             text="❌ Завершить диалог",
@@ -273,24 +279,26 @@ async def handle_dialog_message(message: Message, state: FSMContext, bot: Bot):
     ticket_id = data.get('active_ticket_id')
     if not ticket_id:
         await state.clear()
-        await message.answer("❌ Ошибка: не найден активный тикет. Попробуйте начать заново.")
+        await card(message, "help", "❌ Ошибка: не найден активный тикет. Попробуйте начать заново.")
         return
     ticket = await ticket_service.get_ticket(ticket_id)
-    if not ticket or ticket.status != 'open':
+    if not ticket or ticket.user_id != user_id or ticket.status != 'open':
         await state.clear()
-        await message.answer("❌ Тикет уже закрыт. Создай новое обращение, если нужно.")
+        await card(message, "help", "❌ Тикет уже закрыт. Создай новое обращение, если нужно.")
         return
 
     file_path = None
     content = ""
     if message.document:
         document = message.document
+        if (document.file_size or 0) > 10 * 1024 * 1024:
+            return await card(message,"help","Максимальный размер файла 10 МБ.")
         file = await bot.get_file(document.file_id)
-        tickets_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ticket_files")
+        tickets_dir = _TICKETS_DIR
         os.makedirs(tickets_dir, exist_ok=True)
         file_path = os.path.join(
             tickets_dir,
-            f"ticket_{ticket_id}_{document.file_id}_{document.file_name}"
+            f"ticket_{ticket_id}_{secrets.token_hex(16)}.bin"
         )
         await bot.download_file(file.file_path, file_path)
         content = f"📎 Отправлен файл: {document.file_name}"
@@ -298,16 +306,16 @@ async def handle_dialog_message(message: Message, state: FSMContext, bot: Bot):
     elif message.photo:
         photo = message.photo[-1]
         file = await bot.get_file(photo.file_id)
-        tickets_dir = os.path.join(os.path.dirname(os.path.dirname(__file__)), "data", "ticket_files")
+        tickets_dir = _TICKETS_DIR
         os.makedirs(tickets_dir, exist_ok=True)
-        file_path = os.path.join(tickets_dir, f"ticket_{ticket_id}_{photo.file_id}.jpg")
+        file_path = os.path.join(tickets_dir, f"ticket_{ticket_id}_{secrets.token_hex(16)}.jpg")
         await bot.download_file(file.file_path, file_path)
         content = "📎 Отправлен скриншот"
         logger.info(f"Фото сохранено: {file_path}")
     elif message.text:
         content = message.text
     else:
-        await message.answer("❌ Пожалуйста, отправь текст, документ (PDF) или изображение.")
+        await card(message, "help", "❌ Пожалуйста, отправь текст, документ (PDF) или изображение.")
         return
 
     await ticket_service.add_message(ticket_id, user_id, False, content, file_path)
@@ -332,7 +340,7 @@ async def handle_dialog_message(message: Message, state: FSMContext, bot: Bot):
         except Exception as e:
             logger.error(f"Не удалось уведомить админа {admin_id}: {e}")
 
-    await message.answer("✅ Сообщение отправлено в тикет.")
+    await card(message, "help", "✅ Сообщение отправлено в тикет.", reply_markup=ticket_user_keyboard(ticket_id, True))
 
 
 @router.callback_query(F.data.startswith("ticket_close_"))
@@ -377,11 +385,11 @@ async def cancel_dialog(message: Message, state: FSMContext):
     ticket_id = data.get('active_ticket_id')
     await state.clear()
     if ticket_id:
-        await message.answer(
+        await card(message, "help",
             f"✅ Завершён диалог по тикету #{ticket_id}. Чтобы продолжить, открой тикет.",
             reply_markup=InlineKeyboardBuilder().button(
                 text="📄 К тикету", callback_data=f"ticket_view_{ticket_id}"
             ).as_markup()
         )
     else:
-        await message.answer("✅ Диалог завершён.")
+        await card(message, "help", "✅ Диалог завершён.")
