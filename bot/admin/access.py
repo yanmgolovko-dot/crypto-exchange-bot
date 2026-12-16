@@ -44,7 +44,10 @@ async def access(handler, event, data):
         return await deny(event)
     if not working:
         return await deny(event, "Сначала откройте смену через /admin.")
-    if action.startswith(("admin_orders_clear", "admin_finance_reset")) and role != "owner":
+    if (
+        action.startswith(("admin_orders_clear", "admin_finance_reset", "admin_staff_payout_"))
+        and role != "owner"
+    ):
         return await deny(event)
     if action.startswith(("admin_approve_", "admin_reject_", "admin_ticket_close_")):
         return await deny(event, "Откройте актуальную карточку через /admin.")
@@ -74,7 +77,13 @@ async def access(handler, event, data):
         return await handler(event, data)
     async with case_lock("o", oid):
         assigned, hold, _ = await db.desk.case("o", oid)
-        if assigned and assigned != uid:
+        # Cashier can allocate the lot while an operator holds the paid order.
+        funding = False
+        if assigned and assigned != uid and module == "bot.admin.wallet_funding":
+            other_role, _, _ = await db.desk.staff(assigned, config.ADMIN_IDS)
+            order = await db.get_order(oid)
+            funding = other_role == "operator" and order and order.status == "paid"
+        if assigned and assigned != uid and not funding:
             return await deny(event, "Заявку ведёт другой сотрудник.")
         if hold and not (
             action.startswith("admin_msg_") or data["raw_state"] == "AdminStates:sending_message_to_user"

@@ -152,6 +152,17 @@ class Desk:
             )
         if self.role == "owner":
             rows[-1].append(("Команда и права", "team:0"))
+            rows.insert(0, [("💰 Мои деньги", "ops:report:1"), ("Касса", "ops:till:0")])
+            rows.append([("Режим и стоп выплат", "ops:control"), ("Сверка", "ops:checks:0")])
+        elif self.role == "admin":
+            rows.append([("Касса", "ops:till:0")])
+        elif self.role == "operator":
+            rows.append([("Мои начисления", "ops:shifts:0")])
+        if not self.support:
+            if await db.get_setting("ops_stop", "0") == "1":
+                text += "\n⛔ Новые выплаты остановлены."
+            if await db.get_setting("ops_mode", "normal") != "normal":
+                text += "\nПриём покупок ограничен."
         await self.show(text, rows, origin="queue:tickets:0" if self.support else "queue:all:0")
 
     async def queue(self, scope, page):
@@ -253,6 +264,13 @@ class Desk:
         from .desk_staff import staff_action
 
         name, *parts = action.split(":")
+        if name == "ops":
+            from .operations import ops_action
+
+            try:
+                return await ops_action(self, parts, services)
+            except ValueError as exc:
+                return await self.show(esc(str(exc), 220), [[HOME]])
         if name == "home":
             return await self.home()
         if name == "queue":
@@ -288,6 +306,10 @@ class Desk:
         return await case_action(self, name, parts, services)
 
     async def input(self, prompt, text):
+        if prompt.startswith("ops:"):
+            from .operations import ops_input
+
+            return await ops_input(self, prompt, text)
         if prompt == "find":
             hits = await db.desk.find(text, self.support)
             rows = []
@@ -373,7 +395,7 @@ async def open_screen(callback: CallbackQuery, state, **services):
     else:
         action = ("t:" if raw.startswith("admin_ticket_") else "o:") + raw.rsplit("_", 1)[1]
     if (
-        action.startswith(("purge_confirm:", "commit:", "grant:", "apply:", "close:", "duty:"))
+        action.startswith(("ops:commit_", "purge_confirm:", "commit:", "grant:", "apply:", "close:", "duty:"))
         and not desk.recent
     ):
         return await deny(callback, "Подтверждение устарело. Откройте /admin.")

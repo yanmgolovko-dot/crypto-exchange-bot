@@ -104,6 +104,7 @@ class FinanceRepository(BaseRepository):
                        'Выплата заработка сотруднику', id, ?
                 FROM exchange_orders
                 WHERE id = ? AND status = 'completed' AND COALESCE(order_type, 'shop') = 'shop'
+                  AND NOT EXISTS (SELECT 1 FROM ops_runs r WHERE r.order_id=exchange_orders.id)
                   AND NOT EXISTS (
                       SELECT 1 FROM financial_records WHERE order_id = ? AND category = 'staff_payout'
                   )

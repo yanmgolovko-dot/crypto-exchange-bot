@@ -10,7 +10,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.services.db import db
 from bot.services.crypto_api import crypto_api
-from bot.services.shop_tariff import estimate_restock_rate
+from bot.services.order_service import OrderService
 from bot.services.admin_wallet_service import AdminWalletService
 from bot.admin.main import is_admin
 from bot.admin.states import AdminStates
@@ -31,8 +31,11 @@ async def _wallet_valuation(balances: dict[str, float]) -> str:
             continue
         balance = balances[coin]
         total += balance * rate
-        tariff = await db.settings.get_shop_tariff(coin)
-        restock = balance * float(estimate_restock_rate(rate, tariff))
+        restock_price=await OrderService(db,crypto_api).get_shop_rate(coin,rate)
+        if not restock_price:
+            lines.append(f"{coin} · нет свежего расчёта закупки")
+            continue
+        restock = balance * restock_price
         lines.append(f"{coin}: по рынку ≈ {balance * rate:,.0f} ₽ · по стоимости типовой закупки ≈ {restock:,.0f} ₽")
     if all(rates.get(coin) or not balances[coin] for coin in ("BTC", "LTC")):
         lines.append(f"Всего по рынку ≈ <b>{total:,.0f} ₽</b>")

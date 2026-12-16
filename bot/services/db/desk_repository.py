@@ -114,6 +114,9 @@ class DeskRepository(BaseRepository):
                 ON CONFLICT(uid) DO UPDATE SET working=excluded.working,changed_at=CURRENT_TIMESTAMP""",
                 (uid, int(working)),
             )
+            from .operations_repository import shift_change
+
+            await shift_change(c, uid, working)
             if not working:
                 await self._handover(uid)
             await self._record(uid, "staff", uid, "Начало смены" if working else "Конец смены")
@@ -141,6 +144,10 @@ class DeskRepository(BaseRepository):
                     return False
                 await c.execute("INSERT INTO admins(user_id,added_by) VALUES(?,?)", (uid, actor))
             await self._handover(uid)
+            from .operations_repository import shift_change
+
+            await shift_change(c, uid, False)
+            await c.execute("DELETE FROM ops_terms WHERE uid=?", (uid,))
             if role == "remove":
                 await c.execute("DELETE FROM admins WHERE user_id=?", (uid,))
                 await c.execute("DELETE FROM desk_staff WHERE uid=?", (uid,))
@@ -185,6 +192,7 @@ class DeskRepository(BaseRepository):
                 assigned, label = None, "Возвращено в очередь"
             elif action == "hold" and not hold and note and kind == "o" and status[0] == "paid":
                 hold, label = 1, "Открыт спор"
+                await c.execute("UPDATE ops_receipts SET active=0 WHERE order_id=?", (ref,))
             elif action == "resolve" and hold and note:
                 hold, label = 0, "Спор снят"
             elif action == "note" and note:

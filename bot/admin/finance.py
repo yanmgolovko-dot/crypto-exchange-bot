@@ -13,6 +13,7 @@ from bot.services.crypto_api import crypto_api
 from bot.services.admin_finance_service import AdminFinanceService
 from bot.admin.main import is_admin
 from bot.admin.states import AdminStates
+from bot.config.settings import config
 from bot.utils.helpers import safe_edit_message, escape_html
 
 logger = logging.getLogger(__name__)
@@ -26,14 +27,15 @@ async def admin_finance_menu(callback: CallbackQuery):
         return
 
     keyboard = InlineKeyboardBuilder()
-    keyboard.button(text="📊 Статистика", callback_data="admin_finance_stats")
+    keyboard.button(text="📊 Статистика комиссий", callback_data="admin_finance_stats")
     keyboard.button(text="📈 Графики", callback_data="admin_finance_charts")
     keyboard.button(text="➕ Добавить расход", callback_data="admin_finance_add_expense")
     keyboard.button(text="📋 История операций", callback_data="admin_finance_history")
     keyboard.button(text="🔄 Обновить курсы", callback_data="admin_finance_refresh_rates")
     keyboard.button(text="Фонды", callback_data="treasury_menu")
     keyboard.button(text="Пополнения кошельков", callback_data="funding_menu")
-    keyboard.button(text="Сбросить отчётность", callback_data="admin_finance_reset")
+    if callback.from_user.id in config.ADMIN_IDS:
+        keyboard.button(text="Сбросить отчётность", callback_data="admin_finance_reset")
     keyboard.button(text="🔙 Назад", callback_data="admin_back_main")
     keyboard.adjust(2, 2, 2, 1, 1)
 

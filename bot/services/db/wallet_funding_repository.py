@@ -90,7 +90,9 @@ class WalletFundingRepository(BaseRepository):
             JOIN wallet_fundings AS f ON f.id = ? AND f.coin = o.crypto_type
             LEFT JOIN order_funding_allocations AS a ON a.funding_id = f.id
             WHERE o.id = ? AND COALESCE(o.order_type, 'shop') = 'shop'
-              AND o.fulfillment_mode = 'standard' AND o.status IN ('paid', 'processing', 'completed')
+              AND (o.fulfillment_mode = 'standard' OR (o.fulfillment_mode='express' AND f.wallet_id=o.reserve_wallet_id))
+              AND (o.payout_wallet_id IS NULL OR o.payout_wallet_id=f.wallet_id)
+              AND o.status IN ('paid', 'processing', 'completed')
               AND NOT EXISTS (SELECT 1 FROM order_funding_allocations WHERE order_id = o.id)
               AND NOT EXISTS (SELECT 1 FROM financial_records WHERE order_id = o.id AND category = 'staff_payout')
             GROUP BY o.id, f.id
@@ -137,6 +139,8 @@ class WalletFundingRepository(BaseRepository):
                 FROM wallet_fundings AS f
                 JOIN exchange_orders AS o ON o.id = ? AND o.crypto_type = f.coin
                 LEFT JOIN order_funding_allocations AS a ON a.funding_id = f.id
+                WHERE (o.fulfillment_mode='standard' OR f.wallet_id=o.reserve_wallet_id)
+                  AND (o.payout_wallet_id IS NULL OR f.wallet_id=o.payout_wallet_id)
                 GROUP BY f.id
                 HAVING f.wallet_credit - COALESCE(SUM(a.coin_units + a.network_units), 0) >=
                     ROUND(o.amount_crypto * 100000000) + ROUND(COALESCE(o.network_fee_crypto, 0) * 100000000)

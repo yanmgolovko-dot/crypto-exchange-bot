@@ -3,6 +3,7 @@
 
 from .client_repository import ClientRepository
 from .desk_repository import DeskRepository
+from .operations_repository import OperationsRepository
 from .connection import DatabaseConnection
 from .user_repository import UserRepository
 from .order_repository import OrderRepository
@@ -37,6 +38,7 @@ class Database:
         self._connection = DatabaseConnection()
         self.clients = ClientRepository(self._connection)
         self.desk = DeskRepository(self._connection)
+        self.ops = OperationsRepository(self._connection)
         self.users = UserRepository(self._connection)
         self.orders = OrderRepository(self._connection)
         self.wallets = WalletRepository(self._connection)
@@ -173,6 +175,10 @@ class Database:
                 "SELECT 1 FROM exchange_orders WHERE status IN ('pending', 'paid', 'processing') LIMIT 1"
             )
             if await active.fetchone():
+                return False
+            if await (await self._connection.conn.execute(
+                "SELECT 1 FROM ops_receipts UNION ALL SELECT 1 FROM ops_runs LIMIT 1"
+            )).fetchone():
                 return False
             if expected is not None:
                 snapshot = await self._connection.conn.execute("SELECT COUNT(*), COALESCE(MAX(id),0) FROM exchange_orders")

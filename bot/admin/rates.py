@@ -78,7 +78,9 @@ async def admin_edit_rate_start(callback: CallbackQuery, state: FSMContext):
         return
 
     rate_key = callback.data.replace("admin_edit_rate_", "")
-    rate_name = RATES.get(rate_key, rate_key)
+    if rate_key not in RATES:
+        return await callback.answer("Неизвестный курс.",show_alert=True)
+    rate_name = RATES[rate_key]
     current_val = await db.get_setting(rate_key, "0")
 
     await state.update_data(editing_rate_key=rate_key, editing_rate_name=rate_name)
@@ -128,7 +130,7 @@ async def admin_edit_rate_finish(message: Message, state: FSMContext):
     rate_key = data.get('editing_rate_key')
     rate_name = data.get('editing_rate_name')
 
-    if not rate_key:
+    if rate_key not in RATES:
         await message.answer("❌ Ошибка: не найден ключ курса. Вернитесь в меню.")
         await state.clear()
         return

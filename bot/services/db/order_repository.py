@@ -66,6 +66,10 @@ class DiscountUnavailable(ValueError):
     """The discount changed after the customer reviewed the quote."""
 
 
+class ShopUnavailable(ValueError):
+    pass
+
+
 class ReserveUnavailable(ValueError):
     pass
 
@@ -116,6 +120,7 @@ class OrderRepository(BaseRepository):
                 f"""
                 UPDATE exchange_orders SET payout_wallet_id = ?
                 WHERE id = ? AND status = 'processing' AND payout_wallet_id IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM system_settings WHERE key='ops_stop' AND value='1')
                   AND (reserve_wallet_id IS NULL OR reserve_wallet_id = ?)
                   AND EXISTS (
                       SELECT 1 FROM exchange_wallets AS w WHERE w.id = ?
@@ -203,6 +208,16 @@ class OrderRepository(BaseRepository):
                     )).fetchone()
                     if prior:
                         raise AlreadySubmitted(prior[0])
+                if order_type in ("shop", None):
+                    options = dict(await (await self.conn.execute(
+                        "SELECT key,value FROM system_settings WHERE key IN ('ops_mode','ops_night_max','ops_stop')"
+                    )).fetchall())
+                    if options.get("ops_mode") == "closed" or options.get("ops_stop") == "1":
+                        raise ShopUnavailable("Новые покупки временно приостановлены.")
+                    if options.get("ops_mode") == "night" and (
+                        not reserve_minutes or round(amount_rub*100)>int(options.get("ops_night_max","0"))
+                    ):
+                        raise ShopUnavailable("В ночном режиме доступны только покупки из резерва в пределах лимита.")
                 wallet_id = deadline = None
                 reserve_units = 0
                 if reserve_minutes:
@@ -304,6 +319,8 @@ class OrderRepository(BaseRepository):
                 where += " AND status = ?"
                 params_tail = (order_id, expected_status)
 
+            if status == "processing":
+                where += " AND NOT EXISTS (SELECT 1 FROM system_settings WHERE key='ops_stop' AND value='1')"
             if status == 'paid':
                 cursor = await self.conn.execute(f"""
                     UPDATE exchange_orders 

@@ -36,6 +36,13 @@ async def staff_action(d, name, parts):
             "Рабочие уведомления возобновятся при выходе на смену."
         )
         rows = [[("Мои дела", "queue:mine:0")]]
+        if d.role == "operator":
+            active = await db.ops.rows("SELECT id FROM ops_shifts WHERE uid=? AND closed IS NULL", (d.uid,))
+            rows.append([("Мои начисления", "ops:shifts:0")])
+            if not active and (await db.ops.terms(d.uid))[0]:
+                text += "\nОткройте смену, чтобы активировать лимиты."
+                if d.working and d.since:
+                    rows.append([("Открыть смену с лимитами", "duty:on")])
         if d.working:
             rows.append([("Завершить смену и передать дела" if count else "Завершить смену", "duty:off")])
         if not d.working or not d.since:
@@ -133,12 +140,14 @@ async def staff_action(d, name, parts):
             for code, label in ROLES.items()
             if code not in ("owner", role)
         ]
+        if role == "operator":
+            rows.insert(0, [("Лимиты и оплата", f"ops:terms:{uid}")])
         if role:
             rows.append([("Отозвать доступ", f"role:{uid}:{role}:remove")])
         return await d.show(
             f"<b>{person}</b> · {ROLES.get(role, 'Клиент')}\n\n"
             "Администратор управляет обменами, выплатами и настройками.\n"
-            "Оператор проверяет чеки, открывает споры и отвечает в поддержке. Выплаты недоступны.\n"
+            "Оператор проверяет чеки, открывает споры и отвечает в поддержке. Отправка требует лимитов, смены и независимой сверки.\n"
             "Поддержка видит обращения и базовые данные клиента.",
             rows + [[back]],
         )

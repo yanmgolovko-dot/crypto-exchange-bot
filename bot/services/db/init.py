@@ -674,6 +674,8 @@ def init_db_sync():
 
     from .desk_repository import create_desk_tables
     create_desk_tables(c)
+    from .operations_repository import create_operations_tables
+    create_operations_tables(c)
     c.execute("""CREATE TABLE IF NOT EXISTS client_panels (
         bot_id INTEGER NOT NULL, user_id INTEGER NOT NULL, watch_id INTEGER,
         payload BLOB NOT NULL, updated_at TEXT DEFAULT CURRENT_TIMESTAMP,

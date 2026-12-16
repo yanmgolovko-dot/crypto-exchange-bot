@@ -52,7 +52,7 @@ class SettingsRepository(BaseRepository):
     async def get_shop_tariff(self, coin: str) -> dict[str, str]:
         defaults = SHOP_TARIFF_DEFAULTS[coin]
         keys = {field: shop_tariff_key(coin, field) for field in (*defaults, "percent")}
-        names = (*keys.values(), "exchange_fee")
+        names = (*keys.values(), "exchange_fee", f"ops_{coin.lower()}_batch")
         placeholders = ", ".join("?" for _ in names)
         async with self.lock:
             cursor = await self.conn.execute(
@@ -61,6 +61,7 @@ class SettingsRepository(BaseRepository):
             configured = dict(await cursor.fetchall())
         tariff = {field: configured.get(keys[field], default) for field, default in defaults.items()}
         tariff["percent"] = configured.get(keys["percent"]) or configured.get("exchange_fee", str(config.EXCHANGE_FEE))
+        tariff["cost_batch"] = configured.get(f"ops_{coin.lower()}_batch", "0")
         return tariff
 
     @db_retry()

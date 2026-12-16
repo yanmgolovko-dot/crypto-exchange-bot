@@ -12,7 +12,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from bot.admin.main import is_admin
 from bot.services.db import db
 from bot.services.crypto_api import crypto_api
-from bot.services.shop_tariff import estimate_restock_rate
+from bot.services.order_service import OrderService
 from bot.services.db.wallet_funding_repository import WalletFunding
 from bot.services.wallet_funding import parse_net_funding, parse_units
 from bot.utils.helpers import escape_html, safe_edit_message
@@ -128,8 +128,8 @@ async def funding_for_order(callback: CallbackQuery, state: FSMContext):
         return
     order_id = int(callback.data.rsplit("_", 1)[1])
     order = await db.get_order(order_id)
-    if not order or order.order_type != "shop" or order.fulfillment_mode != "standard" or order.status not in {"paid", "processing", "completed"}:
-        await callback.answer("Закупка доступна для заявки под закупку после получения чека.", show_alert=True)
+    if not order or order.order_type != "shop" or order.status not in {"paid", "processing", "completed"}:
+        await callback.answer("Сверка доступна после получения чека.", show_alert=True)
         return
     if await db.finance.get_staff_payout(order.id):
         await callback.answer("Заявка отмечена как выплата сотруднику.", show_alert=True)
@@ -150,13 +150,12 @@ async def funding_for_order(callback: CallbackQuery, state: FSMContext):
         ])
         keyboard.button(text="Открыть пополнение", callback_data=f"funding_view_{funding_id}")
     else:
-        rates = await crypto_api.get_all_prices()
-        market = rates.get(order.crypto_type)
+        service=OrderService(db,crypto_api)
+        market=await service.get_shop_market_rate(order.crypto_type)
+        rate=await service.get_shop_rate(order.crypto_type,market) if market else None
         lines.append(f"К оплате по заявке: {order.amount_rub:,.2f} ₽")
         lines.append(f"Надценка при оформлении: {order.commission_rub:,.2f} ₽")
-        if market:
-            tariff = await db.settings.get_shop_tariff(order.crypto_type)
-            rate = float(estimate_restock_rate(market, tariff))
+        if market and rate:
             estimate = (order.amount_crypto + (order.network_fee_crypto or 0)) * rate
             lines += [
                 f"По рынку сейчас: {market:,.2f} ₽ за 1 {order.crypto_type}",
@@ -212,7 +211,7 @@ async def funding_start(callback: CallbackQuery, state: FSMContext):
         return
     keyboard = _keyboard()
     for wallet in await db.get_all_wallets(crypto_type=order.crypto_type if order else None):
-        if wallet.crypto_type in {"BTC", "LTC"}:
+        if wallet.crypto_type in {"BTC", "LTC"} and (not order or not order.reserve_wallet_id or order.reserve_wallet_id == wallet.id):
             keyboard.button(text=f"{wallet.crypto_type} · {wallet.label or wallet.address[-8:]}",
                             callback_data=f"funding_wallet_{wallet.id}_{order_id or 0}")
     await state.clear()

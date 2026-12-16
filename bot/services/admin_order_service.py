@@ -107,7 +107,8 @@ class AdminOrderService:
         self,
         order_id: int,
         admin_id: int,
-        bot: Bot
+        bot: Bot,
+        *, as_operator: bool = False,
     ) -> Dict[str, Any]:
         """
         Подтверждение заявки в автоматическом режиме.
@@ -123,7 +124,13 @@ class AdminOrderService:
             logger.warning(f"[ADMIN {admin_id}] Заявка #{order_id} имеет статус {order.status}, требуется paid")
             return {'success': False, 'error': f'Заявка не в статусе "оплачена". Текущий статус: {order.status}'}
 
-        if not await self.db.orders.update_order_status(order_id, 'processing', expected_status='paid'):
+        authorized_wallet = None
+        if as_operator:
+            try:
+                authorized_wallet = await self.db.ops.operator_check(admin_id, order, claim=True)
+            except ValueError as exc:
+                return {'success': False, 'error': str(exc)}
+        elif not await self.db.orders.update_order_status(order_id, 'processing', expected_status='paid'):
             return {'success': False, 'error': 'Заявка уже обрабатывается или была изменена'}
 
         logger.debug(f"[ADMIN {admin_id}] Заявка #{order_id} заблокирована (статус processing)")
@@ -131,7 +138,7 @@ class AdminOrderService:
         wallets = await self.db.get_all_wallets(crypto_type=order.crypto_type, include_inactive=False)
         if not wallets:
             logger.warning(f"[ADMIN {admin_id}] Нет активных кошельков {order.crypto_type} для заявки #{order_id}")
-            await self.db.orders.update_order_status(order_id, 'paid', 'Нет кошельков, блокировка снята', expected_status='processing')
+            await self.db.ops.cancel_before_broadcast(order_id, 'Нет кошельков, блокировка снята')
             return {'success': False, 'error': f'Нет активных кошельков {order.crypto_type}'}
 
         fee_sat = round((order.network_fee_crypto or 0) * 100_000_000)
@@ -146,6 +153,8 @@ class AdminOrderService:
             progress = await self.db.procurements.get(order_id)
             if progress:
                 payout_wallet_id = progress["draft"].get("wallet_id")
+        if authorized_wallet is not None:
+            payout_wallet_id = authorized_wallet
         selected_wallet = None
         units = round(order.amount_crypto * 100_000_000) + fee_sat
         for wallet in wallets:
@@ -163,12 +172,20 @@ class AdminOrderService:
 
         if not selected_wallet:
             logger.warning(f"[ADMIN {admin_id}] Недостаточно средств для заявки #{order_id}")
-            await self.db.orders.update_order_status(order_id, 'paid', 'Недостаточно средств, блокировка снята', expected_status='processing')
+            await self.db.ops.cancel_before_broadcast(order_id, 'Недостаточно средств, блокировка снята')
             return {
                 'success': False,
                 'error': f'Нет кошельков с достаточным балансом. Требуется {required_amount:.8f} {order.crypto_type}'
             }
 
+        try:
+            if as_operator:
+                await self.db.ops.operator_check(admin_id, order, final=True)
+            if await self.db.get_setting("ops_stop", "0") == "1":
+                raise ValueError("Отправка остановлена владельцем.")
+        except ValueError as exc:
+            await self.db.ops.cancel_before_broadcast(order_id, str(exc))
+            return {"success": False, "error": str(exc)}
         tx_result = await self.wallet_manager.send_transaction_real(
             order_id=order_id,
             crypto_type=order.crypto_type,

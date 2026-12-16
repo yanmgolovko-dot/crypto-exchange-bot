@@ -84,7 +84,7 @@ class CryptoAPI:
             logger.error(f"Ошибка получения цены с Binance: {e}", exc_info=True)
             return None
 
-    def _checked_rub(self, value, timestamp) -> Optional[float]:
+    def _checked_price(self, value, timestamp) -> Optional[float]:
         try:
             price = float(value)
             age = time.time() - float(timestamp)
@@ -98,7 +98,7 @@ class CryptoAPI:
         data = await self._fetch_from_coingecko(coin_id)
         item = data.get(coin_id) if isinstance(data, dict) else None
         if isinstance(item, dict):
-            price = self._checked_rub(item.get("rub"), item.get("last_updated_at"))
+            price = self._checked_price(item.get("rub"), item.get("last_updated_at"))
             if price is not None:
                 return price
 
@@ -112,7 +112,7 @@ class CryptoAPI:
                 stamp = parsedate_to_datetime(response.headers["Date"]).timestamp()
                 quote = (await response.json())["data"]
                 if quote["base"] == symbol and quote["currency"] == "RUB":
-                    return self._checked_rub(quote["amount"], stamp)
+                    return self._checked_price(quote["amount"], stamp)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, KeyError, TypeError, OverflowError):
             logger.warning("Недоступен резервный курс %s/RUB", symbol)
         return None
@@ -129,6 +129,37 @@ class CryptoAPI:
         if usdt_rub:
             return usdt_rub
         logger.warning("Не удалось получить курс USD/RUB")
+        return None
+
+    async def get_spot_usdt(self, coin: str) -> Optional[float]:
+        """Fresh best ask for the explicitly enabled replenishment tariff."""
+        if coin not in ("BTC", "LTC"):
+            return None
+        symbol=coin+"USDT"
+        cached=self._cache.get(symbol)
+        if cached and time.time()-cached["timestamp"]<self.CACHE_TTL:
+            return cached["price"]
+        session=await self._get_session()
+        for venue,url in [
+            ("bybit",f"https://api.bybit.com/v5/market/tickers?category=spot&symbol={symbol}"),
+            ("binance",f"https://api.binance.com/api/v3/ticker/24hr?symbol={symbol}"),
+        ]:
+            try:
+                async with session.get(url,timeout=5) as response:
+                    response.raise_for_status()
+                    payload=await response.json()
+                    if venue=="bybit":
+                        quote=payload["result"]["list"][0]
+                        raw,ts=quote["ask1Price"],payload["time"]
+                    else:
+                        quote=payload
+                        raw,ts=quote["askPrice"],quote["closeTime"]
+                    price=self._checked_price(raw,float(ts)/1000)
+                    if quote["symbol"]==symbol and price:
+                        self._cache[symbol]={"price":price,"timestamp":time.time()}
+                        return price
+            except (aiohttp.ClientError,asyncio.TimeoutError,TypeError,KeyError,IndexError,ValueError,OverflowError):
+                logger.warning("Нет спотовой котировки %s на %s",symbol,venue)
         return None
 
     async def get_btc_price_rub(self, force_refresh: bool = False) -> Optional[float]:

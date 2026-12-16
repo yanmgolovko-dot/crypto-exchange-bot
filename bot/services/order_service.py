@@ -7,7 +7,7 @@ from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from typing import Optional, Dict, Any
 
 from bot.services.db import Database
-from bot.services.shop_tariff import SHOP_TARIFF_DEFAULTS, estimate_restock_rate
+from bot.services.shop_tariff import SHOP_TARIFF_DEFAULTS, estimate_restock_rate, batch_rate
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +48,16 @@ class OrderService:
         if not market_rate or not math.isfinite(market_rate) or market_rate <= 0:
             return None
         tariff = tariff if tariff is not None else await self.db.settings.get_shop_tariff(crypto_type)
+        batch = tariff.get("cost_batch", "0")
+        if batch != "0":
+            spot = await self.crypto_api.get_spot_usdt(crypto_type)
+            if not spot:
+                return None
+            result = float(batch_rate(spot, batch, tariff))
+            if not math.isfinite(result) or not 0.7 * market_rate <= result <= 1.5 * market_rate:
+                logger.warning("Проверьте параметры партии %s и котировки", crypto_type)
+                return None
+            return result
         # A previous deposit (especially a small one) is an accounting cost,
         # not a lower bound for the next purchase at today's market price.
         return float(estimate_restock_rate(market_rate, tariff))

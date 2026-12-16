@@ -78,6 +78,26 @@ async def order_screen(d, order, case, info=""):
     if order.bank_receipt:
         rows.append([("Открыть чек", f"file:o:{i}")])
     can_edit = d.working and assigned in (None, d.uid)
+    shop = order.order_type in (None, "shop") and order.crypto_type in ("BTC", "LTC")
+    if shop and status in ("paid", "processing", "completed"):
+        verified = await db.ops.rows(
+            "SELECT verified_at FROM ops_receipts WHERE active=1 AND order_id=?", (i,)
+        )
+        if verified:
+            lines.append(f"Касса · сверено вручную {verified[0][0][:16]} UTC")
+        elif status == "paid" and not hold:
+            lines.append("Касса · нет отдельной отметки банка")
+            if d.full and d.working:
+                rows.append([("Сверить поступление в банке", f"ops:bank:{i}")])
+        if d.role == "owner":
+            rows.append([("Расчёт прибыли", f"ops:deal:{i}")])
+        if status == "paid" and not hold and d.role == "operator" and d.working and assigned == d.uid:
+            try:
+                await db.ops.operator_check(d.uid, order)
+            except ValueError as exc:
+                lines.append(esc(str(exc), 200))
+            else:
+                rows.append([("Проверить отправку", f"review:{key}:approve")])
     if active:
         head = await db.admin_queue.current()
         first = head and head[1] == i
@@ -122,13 +142,13 @@ async def order_screen(d, order, case, info=""):
             payout = await db.finance.get_staff_payout(i)
             if payout:
                 lines.append(f"Учтена выплата сотруднику · {amount(payout[2])}")
-            elif d.working:
-                rows.append([("Отметить выплату сотруднику", f"=admin_staff_payout_{i}")])
-        if (
-            order.fulfillment_mode == "standard"
-            and status in ("paid", "processing", "completed")
-            and not hold
-        ):
+            elif (
+                d.role == "owner"
+                and d.working
+                and not await db.ops.rows("SELECT 1 FROM ops_runs WHERE order_id=?", (i,))
+            ):
+                rows.append([("Это перевод сотруднику, не продажа", f"=admin_staff_payout_{i}")])
+        if status in ("paid", "processing", "completed") and not hold:
             rows.append([("Закупка и результат", f"=funding_for_order_{i}")])
     rows.append([("Карточка клиента", f"u:{order.user_id}")])
     rows += controls(d, "o", i, case, active)
@@ -200,10 +220,26 @@ async def review(d, order, version, decision, token, services):
     oid = order.id
     real = order.public_order_number or oid
     back = ("‹ К заявке", f"o:{oid}")
-    if not d.full or order.status != "paid" or not await db.admin_queue.can_work(oid, "review"):
+    operator = d.role == "operator" and decision == "approve"
+    if (
+        (not d.full and not operator)
+        or order.status != "paid"
+        or not await db.admin_queue.can_work(oid, "review")
+    ):
         if token:
             await d.event.answer()
         return await d.show("Статус или очередь изменились. Решение не принято.", [[back]])
+    if decision == "approve" and await db.get_setting("ops_stop", "0") == "1":
+        if token:
+            await d.event.answer()
+        return await d.show("Владелец остановил выплаты.", [[back]])
+    if operator:
+        try:
+            await db.ops.operator_check(d.uid, order)
+        except ValueError as exc:
+            if token:
+                await d.event.answer()
+            return await d.show(esc(str(exc), 200), [[back]])
     mode = await db.get_payment_mode()
     seller = order.order_type == "p2p_sell"
     auto = (
@@ -213,7 +249,12 @@ async def review(d, order, version, decision, token, services):
     )
     fingerprint = hashlib.sha256(repr((order, mode, version, decision)).encode()).hexdigest()
     if not token:
-        if decision == "reject":
+        if operator:
+            title = (
+                "Поступление сверено в кассе. Сверьте адрес, сеть и сумму. Подтверждение запустит отправку."
+            )
+            label = "Подтверждаю отправку"
+        elif decision == "reject":
             title = "Отклонить заявку и уведомить клиента об отсутствии подтверждения оплаты?"
             label = "Да, отклонить"
         elif seller:
@@ -242,7 +283,13 @@ async def review(d, order, version, decision, token, services):
     cb = d.event.model_copy(update={"data": f"admin_{decision}_{oid}"}).as_(d.bot)
     service = services["admin_order_service"]
     try:
-        if decision == "approve":
+        if operator:
+            await d.event.answer()
+            result = await service.approve_order_auto(oid, d.uid, d.bot, as_operator=True)
+            updated = await db.get_order(oid)
+            note = "Транзакция отправлена." if result["success"] else esc(result.get("error"), 200)
+            await order_screen(d, updated, await db.desk.case("o", oid), note)
+        elif decision == "approve":
             await orders.admin_approve_order(cb, d.state, d.bot, service)
         else:
             await orders.admin_reject_order(cb, d.bot, service)
@@ -250,7 +297,7 @@ async def review(d, order, version, decision, token, services):
         updated = await db.get_order(oid)
         if updated:
             await db.desk.log(d.uid, "o", oid, "Статус · " + STATUS.get(updated.status, updated.status))
-            if updated.status == "paid":
+            if updated.status == "paid" and not operator:
                 await order_screen(
                     d, updated, await db.desk.case("o", oid), "Статус не изменился. Проверьте результат."
                 )

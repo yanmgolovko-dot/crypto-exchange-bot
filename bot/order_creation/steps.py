@@ -30,7 +30,7 @@ from bot.keyboards import (
 )
 from bot.config.settings import config
 from bot.services.fulfillment import fulfillment_settings
-from bot.services.db.order_repository import ReserveUnavailable
+from bot.services.db.order_repository import ReserveUnavailable, ShopUnavailable
 import html
 
 logger = logging.getLogger(__name__)
@@ -459,11 +459,18 @@ class ConfirmationStep(OrderCreationStep):
 
         db = services['db']
         self._offer = await fulfillment_settings(db.settings, self.data.crypto_type)
+        mode = await db.get_setting("ops_mode","normal")
+        stopped = mode=="closed" or await db.get_setting("ops_stop","0")=="1"
+        night_limit = int(await db.get_setting("ops_night_max","0"))
         self._quote_token = token_hex(5)
         self._quote_until = monotonic() + 300
         self._express_available = False
         instant_details = await db.get_payment_mode() == "auto" or await db.get_manual_payment_source() == "auto"
-        if self._offer["enabled"] and instant_details:
+        if stopped:
+            text += "\nНовые покупки временно приостановлены. Не переводите деньги."
+        elif mode=="night" and round((self.data.gross_amount+self._offer["surcharge"])*100)>night_limit:
+            text += f"\nНочной лимит с доплатой · {night_limit/100:,.2f} ₽."
+        elif self._offer["enabled"] and instant_details:
             has_fresh_balance = False
             for wallet in await db.get_all_wallets(crypto_type=self.data.crypto_type):
                 has_fresh_balance |= await services["wallet_manager"].refresh_confirmed_reserve(wallet)
@@ -484,12 +491,16 @@ class ConfirmationStep(OrderCreationStep):
             keyboard.button(text=f"⚡ Из резерва · {fast_price:,.2f} ₽", callback_data=f"shop_buy_fast_{self._quote_token}")
         elif self._offer["enabled"]:
             text += "\nБыстрый обмен на эту сумму сейчас недоступен.\n"
-        keyboard.button(text=f"Под закупку · {self.data.gross_amount:,.2f} ₽", callback_data=f"shop_buy_standard_{self._quote_token}")
+        if mode=="normal" and not stopped:
+            keyboard.button(text=f"Под закупку · {self.data.gross_amount:,.2f} ₽", callback_data=f"shop_buy_standard_{self._quote_token}")
+        elif mode=="night" and not stopped:
+            text += "\nНочью доступна только покупка из резерва."
         keyboard.button(text="Изменить сумму", callback_data="edit:amount")
         keyboard.button(text="Изменить адрес", callback_data="edit:wallet")
         keyboard.button(text="Отзывы по обменам", callback_data="quote_verified_reviews")
         keyboard.button(text="Отмена", callback_data="cancel_order_creation")
-        text += f"\nПод закупку: ориентир {self._offer['standard_minutes']} мин после проверки оплаты.\n"
+        if mode=="normal" and not stopped:
+            text += f"\nПод закупку: ориентир {self._offer['standard_minutes']} мин после проверки оплаты.\n"
         text += "\nРасчёт действует 5 минут."
         await card(message, "check", text, reply_markup=keyboard.adjust(1).as_markup(), parse_mode="HTML")
 
@@ -551,6 +562,10 @@ class ConfirmationStep(OrderCreationStep):
                     reserve_minutes=self._offer["reserve_minutes"] if express else 0,
                     minimum_reserve_units=self._offer["minimum_left"] if express else 0,
                 )
+            except ShopUnavailable as error:
+                await callback.answer(str(error), show_alert=True)
+                await self.display(callback.message, services)
+                return False
             except ReserveUnavailable:
                 await callback.answer("Резерв закончился. Выбери доступный вариант.", show_alert=True)
                 await self.display(callback.message, services)
